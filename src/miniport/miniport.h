@@ -28,17 +28,36 @@
 #define AQ_DRIVER_VERSION_MINOR 1
 #define AQ_VENDOR_DESCRIPTION "AQtion network adapter (atlantic port)"
 
-/* Frame sizes, in bytes. Step 1 of the plan has no jumbo frames. */
-#define AQ_MTU 1500U
+/*
+ * Frame sizes, in bytes. A frame size is the size without the FCS and
+ * without a VLAN tag, which is the meaning of the INF keyword
+ * *JumboPacket. The chip takes frames of up to 16352 bytes with the FCS
+ * (HW_ATL_B0_MTU_JUMBO, HW_ATL2_MTU_JUMBO), so each value fits.
+ */
 #define AQ_ETH_HEADER 14U
 #define AQ_VLAN_TAG 4U
-#define AQ_MAX_FRAME (AQ_MTU + AQ_ETH_HEADER)
-#define AQ_MAX_TAGGED_FRAME (AQ_MAX_FRAME + AQ_VLAN_TAG)
 #define AQ_MIN_FRAME 60U
+#define AQ_FRAME_STANDARD 1514U
+#define AQ_FRAME_JUMBO_4K 4088U
+#define AQ_FRAME_JUMBO_9K 9014U
+
+/*
+ * Large send. With the largest TCP payload and the largest headers, one
+ * large frame uses 17 data descriptors and the context descriptor.
+ * Upstream gives the chip up to 18 data parts for one frame of Linux
+ * (the linear part and MAX_SKB_FRAGS = 17 fragments), so the Port stays
+ * in the range that Upstream uses.
+ */
+#define AQ_LSO_MAX_PAYLOAD 32768U
+#define AQ_LSO_MIN_SEGMENTS 2U
+#define AQ_LSO_MAX_HEADERS (AQ_ETH_HEADER + 60U + 60U)
+#define AQ_LSO_MAX_FRAME (AQ_LSO_MAX_PAYLOAD + AQ_LSO_MAX_HEADERS)
 
 /*
  * Rings and buffers. A descriptor count must be a multiple of 8
- * (AQ_HW_TXD_MULTIPLE, AQ_HW_RXD_MULTIPLE). One buffer holds one frame.
+ * (AQ_HW_TXD_MULTIPLE, AQ_HW_RXD_MULTIPLE). One buffer belongs to one
+ * descriptor. A frame that is longer than one buffer uses more than one
+ * descriptor.
  */
 #define AQ_BUFFER_SIZE AQ_CFG_RX_FRAME_MAX
 #define AQ_CHUNK_BUFFERS 32U
@@ -50,6 +69,9 @@
 #define AQ_RX_DESC_COUNT 512U
 #define AQ_RX_BUFFER_COUNT 1024U
 #define AQ_RX_CHUNKS (AQ_RX_BUFFER_COUNT / AQ_CHUNK_BUFFERS)
+
+/* The same limit as Upstream: aq_cfg.h AQ_CFG_VECS_MAX. */
+#define AQ_MAX_QUEUES 8U
 
 /* The same limit as Upstream: aq_cfg.h AQ_CFG_RX_REFILL_THRES. */
 #define AQ_RX_REFILL_THRESHOLD 32U
@@ -70,6 +92,14 @@
 	 NDIS_PACKET_TYPE_ALL_MULTICAST | NDIS_PACKET_TYPE_BROADCAST | \
 	 NDIS_PACKET_TYPE_PROMISCUOUS)
 
+/* The hash types of RSS that the driver accepts from Windows. */
+#define AQ_RSS_HASH_TYPES \
+	(NDIS_HASH_IPV4 | NDIS_HASH_TCP_IPV4 | NDIS_HASH_IPV6 | \
+	 NDIS_HASH_TCP_IPV6)
+
+struct _AQ_ADAPTER;
+struct _AQ_RX_QUEUE;
+
 /* A block of memory that the adapter can read and write (DMA). */
 typedef struct _AQ_MEMORY {
 	PVOID Va;
@@ -77,14 +107,48 @@ typedef struct _AQ_MEMORY {
 	ULONG Length;
 } AQ_MEMORY;
 
-/* One receive buffer with the Windows objects that describe it. */
+/*
+ * One receive buffer with the Windows objects that describe it. Next is
+ * the link in the list of free buffers, or the next buffer of the same
+ * frame.
+ */
 typedef struct _AQ_RX_BUFFER {
 	struct _AQ_RX_BUFFER *Next;
+	struct _AQ_RX_QUEUE *Queue;
 	PUCHAR Va;
 	u64 Pa;
 	PMDL Mdl;
 	PNET_BUFFER_LIST Nbl;
 } AQ_RX_BUFFER;
+
+/*
+ * One receive queue: one ring of the chip with its buffers. The queue
+ * with the index n uses the ring n and the interrupt vector n of the
+ * chip. Lock guards all members.
+ */
+typedef struct _AQ_RX_QUEUE {
+	struct _AQ_ADAPTER *Adapter;
+	NDIS_SPIN_LOCK Lock;
+	struct aq_ring_s Ring;
+	struct aq_ring_param_s RingParam;
+	AQ_MEMORY DescMemory;
+	AQ_MEMORY Chunk[AQ_RX_CHUNKS];
+	AQ_RX_BUFFER *Buffers;
+	AQ_RX_BUFFER *Free;
+	ULONG FreeCount;
+	AQ_RX_BUFFER *Slot[AQ_RX_DESC_COUNT];
+
+	/* The frame of which the chip gave only the first buffers. */
+	AQ_RX_BUFFER *FrameHead;
+	AQ_RX_BUFFER *FrameTail;
+	ULONG FrameLength;
+	BOOLEAN FrameBad;
+	struct aq_ring_buff_s FrameFirst;
+
+	/* RSS: where the DPC of this queue must run. Interrupt lock. */
+	BOOLEAN HasProcessor;
+	GROUP_AFFINITY Affinity;
+} AQ_RX_QUEUE;
 
 /*
  * Work that runs at PASSIVE_LEVEL, at most one time in the queue.
@@ -102,6 +166,22 @@ typedef struct _AQ_COUNTERS {
 	ULONG64 TxDropped;	/* frames that the chip did not get */
 } AQ_COUNTERS;
 
+/* The offloads that are on. OID_TCP_OFFLOAD_PARAMETERS changes them. */
+typedef struct _AQ_OFFLOAD {
+	BOOLEAN TxIp4;
+	BOOLEAN TxTcp4;
+	BOOLEAN TxUdp4;
+	BOOLEAN TxTcp6;
+	BOOLEAN TxUdp6;
+	BOOLEAN RxIp4;
+	BOOLEAN RxTcp4;
+	BOOLEAN RxUdp4;
+	BOOLEAN RxTcp6;
+	BOOLEAN RxUdp6;
+	BOOLEAN Lso4;
+	BOOLEAN Lso6;
+} AQ_OFFLOAD;
+
 typedef struct _AQ_ADAPTER {
 	NDIS_HANDLE MiniportHandle;
 	NDIS_HANDLE InterruptHandle;
@@ -118,6 +198,7 @@ typedef struct _AQ_ADAPTER {
 	PUCHAR Mmio;
 	ULONG MmioLength;
 	NDIS_INTERRUPT_TYPE InterruptType;
+	ULONG MessageCount;	/* interrupt messages in the resource list */
 
 	/*
 	 * Hardware layer. HwMutex is held for each sequence of calls that
@@ -129,13 +210,18 @@ typedef struct _AQ_ADAPTER {
 	const struct aq_hw_ops *HwOps;
 	const struct aq_fw_ops *FwOps;
 	struct aq_ring_s TxRing;
-	struct aq_ring_s RxRing;
-	struct aq_ring_param_s RingParam;
+	struct aq_ring_param_s TxRingParam;
+
+	/* Settings from the registry (the keywords of the INF) */
+	ULONG MaxFrame;		/* *JumboPacket */
+	BOOLEAN RssKeyword;	/* *RSS */
+	ULONG RssQueuesKeyword;	/* *NumRssQueues */
+	AQ_OFFLOAD OffloadDefault;
 
 	/* State */
-	BOOLEAN HwUp;		/* the chip moves frames; RxLock + TxLock */
+	BOOLEAN HwUp;		/* the chip moves frames; all locks */
 	BOOLEAN IrqActive;	/* the ISR can touch the chip; interrupt lock */
-	BOOLEAN Paused;		/* NDIS paused the adapter; RxLock + TxLock */
+	BOOLEAN Paused;		/* NDIS paused the adapter; all locks */
 	BOOLEAN Removed;	/* the adapter was pulled out */
 	LONG Busy;		/* what a pause waits for: see AqBusyRelease */
 	NDIS_DEVICE_POWER_STATE PowerState;
@@ -145,8 +231,12 @@ typedef struct _AQ_ADAPTER {
 	UCHAR CurrentAddress[ETH_ALEN];
 	ULONG PacketFilter;	/* NDIS_PACKET_TYPE_ bits */
 	ULONG Lookahead;
+	/* Windows set the encapsulation: receive checksum results are on. */
+	BOOLEAN EncapIp4;
+	BOOLEAN EncapIp6;
 	u8 McList[AQ_HW_MULTICAST_ADDRESS_MAX][ETH_ALEN];
 	ULONG McCount;
+	AQ_OFFLOAD Offload;
 
 	/* Send. TxLock guards the ring and the queue. */
 	NDIS_SPIN_LOCK TxLock;
@@ -159,15 +249,12 @@ typedef struct _AQ_ADAPTER {
 	unsigned int TxLastHead;
 	ULONG TxStall;
 
-	/* Receive. RxLock guards the ring and the buffers. */
-	NDIS_SPIN_LOCK RxLock;
-	AQ_MEMORY RxDescMemory;
-	AQ_MEMORY RxChunk[AQ_RX_CHUNKS];
-	AQ_RX_BUFFER *RxBuffers;
-	AQ_RX_BUFFER *RxFree;
-	ULONG RxFreeCount;
-	AQ_RX_BUFFER *RxSlot[AQ_RX_DESC_COUNT];
-	BOOLEAN RxDropToEop;
+	/* Receive */
+	ULONG RxQueues;		/* 1, 2, 4 or 8; fixed after the start */
+	AQ_RX_QUEUE Rx[AQ_MAX_QUEUES];
+
+	/* RSS, as Windows set it with OID_GEN_RECEIVE_SCALE_PARAMETERS */
+	BOOLEAN RssOn;
 
 	AQ_COUNTERS Counters;
 } AQ_ADAPTER, *PAQ_ADAPTER;
@@ -185,6 +272,17 @@ static __inline BOOLEAN AqIsRemoved(PAQ_ADAPTER Adapter)
 static __inline BOOLEAN AqIsAtlantic2(PAQ_ADAPTER Adapter)
 {
 	return (BOOLEAN)ATL_HW_IS_CHIP_FEATURE(&Adapter->Hw, ANTIGUA);
+}
+
+/* The largest frame on the wire without the FCS: with a VLAN tag. */
+static __inline ULONG AqMaxWireFrame(PAQ_ADAPTER Adapter)
+{
+	return Adapter->MaxFrame + AQ_VLAN_TAG;
+}
+
+static __inline ULONG AqMtu(PAQ_ADAPTER Adapter)
+{
+	return Adapter->MaxFrame - AQ_ETH_HEADER;
 }
 
 static __inline VOID AqLock(PNDIS_SPIN_LOCK Lock, BOOLEAN AtDispatch)
@@ -223,6 +321,8 @@ NDIS_STATUS AqNicUp(PAQ_ADAPTER Adapter);
 VOID AqNicDown(PAQ_ADAPTER Adapter, NDIS_STATUS SendStatus, BOOLEAN LinkDown);
 VOID AqApplyFilters(PAQ_ADAPTER Adapter);
 VOID AqBusyRelease(PAQ_ADAPTER Adapter, ULONG Count);
+VOID AqLockAll(PAQ_ADAPTER Adapter);
+VOID AqUnlockAll(PAQ_ADAPTER Adapter);
 BOOLEAN AqWorkQueue(AQ_WORK *Work, NDIS_IO_WORKITEM_ROUTINE Routine,
 		    PVOID Context);
 VOID AqWorkDone(AQ_WORK *Work);
@@ -230,8 +330,8 @@ NDIS_STATUS AqAllocBuffers(PAQ_ADAPTER Adapter, AQ_MEMORY *Chunks,
 			   ULONG ChunkCount);
 VOID AqFreeBuffers(PAQ_ADAPTER Adapter, AQ_MEMORY *Chunks, ULONG ChunkCount);
 NDIS_STATUS AqAllocRing(PAQ_ADAPTER Adapter, struct aq_ring_s *Ring,
-			AQ_MEMORY *DescMemory, ULONG Count, ULONG DescSize,
-			enum atl_ring_type Type);
+			AQ_MEMORY *DescMemory, ULONG Index, ULONG Count,
+			ULONG DescSize, enum atl_ring_type Type);
 VOID AqFreeRing(PAQ_ADAPTER Adapter, struct aq_ring_s *Ring,
 		AQ_MEMORY *DescMemory);
 
@@ -240,6 +340,24 @@ MINIPORT_OID_REQUEST AqOidRequest;
 MINIPORT_CANCEL_OID_REQUEST AqCancelOidRequest;
 extern NDIS_OID AqSupportedOids[];
 extern const ULONG AqSupportedOidsLength;
+VOID AqHwLock(PAQ_ADAPTER Adapter);
+VOID AqHwUnlock(PAQ_ADAPTER Adapter);
+
+/* offload.c */
+VOID AqReadSettings(PAQ_ADAPTER Adapter);
+NDIS_STATUS AqSetOffloadAttributes(PAQ_ADAPTER Adapter);
+VOID AqOffloadToCfg(PAQ_ADAPTER Adapter);
+NDIS_STATUS AqOidOffloadParameters(PAQ_ADAPTER Adapter, PVOID Buffer,
+				   ULONG Length, PULONG Needed);
+NDIS_STATUS AqOidOffloadEncapsulation(PAQ_ADAPTER Adapter, PVOID Buffer,
+				      ULONG Length, PULONG Needed);
+
+/* rss.c */
+VOID AqRssStart(PAQ_ADAPTER Adapter);
+BOOLEAN AqRssCapabilities(PAQ_ADAPTER Adapter,
+			  NDIS_RECEIVE_SCALE_CAPABILITIES *Capabilities);
+NDIS_STATUS AqOidRssParameters(PAQ_ADAPTER Adapter, PVOID Buffer, ULONG Length,
+			       PULONG Needed);
 
 /* send.c */
 MINIPORT_SEND_NET_BUFFER_LISTS AqSendNetBufferLists;
@@ -252,14 +370,16 @@ VOID AqTxAbort(PAQ_ADAPTER Adapter, NDIS_STATUS Status);
 MINIPORT_RETURN_NET_BUFFER_LISTS AqReturnNetBufferLists;
 NDIS_STATUS AqRxAllocate(PAQ_ADAPTER Adapter);
 VOID AqRxFree(PAQ_ADAPTER Adapter);
-VOID AqRxRingReset(PAQ_ADAPTER Adapter);
-int AqRxFill(PAQ_ADAPTER Adapter);
-BOOLEAN AqReceive(PAQ_ADAPTER Adapter, ULONG Budget);
+VOID AqRxRingReset(AQ_RX_QUEUE *Queue);
+int AqRxFill(AQ_RX_QUEUE *Queue);
+BOOLEAN AqReceive(AQ_RX_QUEUE *Queue, ULONG Budget);
 
 /* interrupt.c */
 NDIS_STATUS AqInterruptRegister(PAQ_ADAPTER Adapter);
 int AqInterruptOn(PAQ_ADAPTER Adapter);
 VOID AqInterruptOff(PAQ_ADAPTER Adapter);
+VOID AqInterruptSetAffinity(PAQ_ADAPTER Adapter, ULONG Queue,
+			    const PROCESSOR_NUMBER *Processor);
 
 /* link.c */
 NDIS_IO_WORKITEM_FUNCTION AqServiceWork;

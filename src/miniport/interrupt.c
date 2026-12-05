@@ -5,6 +5,11 @@
  * Upstream: aq_vec.c:334 aq_vec_isr_legacy is the line interrupt,
  * aq_vec.c:319 aq_vec_isr is the message interrupt, and aq_vec.c:28
  * aq_vec_poll is the work of the DPC.
+ *
+ * The receive queue n uses the interrupt vector n of the chip, and the
+ * driver handles the interrupt message n of Windows as that vector. The
+ * one send ring uses the vector 0. With one receive queue, all work is
+ * on the vector 0, as it is with a line interrupt.
  */
 
 #include "miniport.h"
@@ -19,9 +24,9 @@ static MINIPORT_DISABLE_MESSAGE_INTERRUPT AqDisableMessageInterrupt;
 static MINIPORT_ENABLE_MESSAGE_INTERRUPT AqEnableMessageInterrupt;
 static MINIPORT_SYNCHRONIZE_INTERRUPT AqSyncOn;
 static MINIPORT_SYNCHRONIZE_INTERRUPT AqSyncOff;
+static MINIPORT_SYNCHRONIZE_INTERRUPT AqSyncAffinity;
 
-/* All interrupts use vector 0 of the chip in step 1 of the plan. */
-#define AQ_VEC_MASK(Adapter) (1ULL << (Adapter)->RingParam.vec_idx)
+#define AQ_VEC_MASK(Index) (1ULL << (Index))
 
 static BOOLEAN AqIsr(NDIS_HANDLE MiniportInterruptContext,
 		     PBOOLEAN QueueDefaultInterruptDpc, PULONG TargetProcessors)
@@ -44,7 +49,7 @@ static BOOLEAN AqIsr(NDIS_HANDLE MiniportInterruptContext,
 		return FALSE;
 	}
 
-	adapter->HwOps->hw_irq_disable(&adapter->Hw, AQ_VEC_MASK(adapter));
+	adapter->HwOps->hw_irq_disable(&adapter->Hw, AQ_VEC_MASK(0));
 	*QueueDefaultInterruptDpc = TRUE;
 	return TRUE;
 }
@@ -55,46 +60,88 @@ static BOOLEAN AqMessageIsr(NDIS_HANDLE MiniportInterruptContext,
 {
 	PAQ_ADAPTER adapter = MiniportInterruptContext;
 
-	UNREFERENCED_PARAMETER(MessageId);
-
-	*QueueDefaultInterruptDpc = adapter->IrqActive;
+	*QueueDefaultInterruptDpc = FALSE;
 	*TargetProcessors = 0;
+
+	if (!adapter->IrqActive)
+		return TRUE;
+
+	/*
+	 * RSS: the frames of a queue go to Windows on the processor that
+	 * Windows gave for the queue. The chip switched the vector off
+	 * (hw_atl_b0_hw_init, the automatic mask), and the DPC switches it
+	 * on again.
+	 */
+	if (MessageId < adapter->RxQueues &&
+	    adapter->Rx[MessageId].HasProcessor) {
+		NdisMQueueDpcEx(adapter->InterruptHandle, MessageId,
+				&adapter->Rx[MessageId].Affinity, NULL);
+		return TRUE;
+	}
+
+	*QueueDefaultInterruptDpc = TRUE;
 	return TRUE;
 }
 
-static VOID AqDpc(PAQ_ADAPTER Adapter,
+/* The work for one vector of the chip. */
+static BOOLEAN AqDpcQueue(PAQ_ADAPTER Adapter, ULONG Index, ULONG Budget,
+			  BOOLEAN Repeat)
+{
+	AQ_RX_QUEUE *queue = &Adapter->Rx[Index];
+	BOOLEAN more;
+
+	if (!Index)
+		AqTxService(Adapter);
+
+	do {
+		more = AqReceive(queue, Budget);
+	} while (more && Repeat);
+
+	/* NDIS calls the DPC again. The interrupt stays off until then. */
+	if (more)
+		return TRUE;
+
+	/*
+	 * AqNicDown clears HwUp with the lock of the queue, and switches
+	 * the interrupts off after that. So this cannot switch them on for
+	 * a chip that goes down.
+	 */
+	NdisDprAcquireSpinLock(&queue->Lock);
+	if (Adapter->HwUp && !AqIsRemoved(Adapter))
+		Adapter->HwOps->hw_irq_enable(&Adapter->Hw, AQ_VEC_MASK(Index));
+	NdisDprReleaseSpinLock(&queue->Lock);
+	return FALSE;
+}
+
+/*
+ * Message is the interrupt message, or 0 for the line interrupt. A
+ * message that is not the vector of a queue gets the work of all
+ * queues, so that no vector stays off.
+ */
+static VOID AqDpc(PAQ_ADAPTER Adapter, ULONG Message,
 		  PNDIS_RECEIVE_THROTTLE_PARAMETERS Throttle)
 {
 	ULONG budget = AQ_RX_DPC_BUDGET;
-	BOOLEAN more;
+	BOOLEAN repeat = (BOOLEAN)(Throttle == NULL);
+	BOOLEAN more = FALSE;
+	ULONG i;
 
 	if (Throttle && Throttle->MaxNblsToIndicate < budget)
 		budget = Throttle->MaxNblsToIndicate;
 	if (!budget)
 		budget = 1;
 
-	AqTxService(Adapter);
-
-	do {
-		more = AqReceive(Adapter, budget);
-	} while (more && !Throttle);
-
-	/* NDIS calls the DPC again. The interrupt stays off until then. */
-	if (more) {
-		Throttle->MoreNblsPending = TRUE;
-		return;
+	if (Message < Adapter->RxQueues) {
+		more = AqDpcQueue(Adapter, Message, budget, repeat);
+	} else {
+		for (i = 0; i < Adapter->RxQueues; i++) {
+			if (AqDpcQueue(Adapter, i, budget, repeat))
+				more = TRUE;
+		}
 	}
 
-	/*
-	 * AqNicDown clears HwUp with RxLock, and switches the interrupts
-	 * off after that. So this cannot switch them on for a chip that
-	 * goes down.
-	 */
-	NdisDprAcquireSpinLock(&Adapter->RxLock);
-	if (Adapter->HwUp && !AqIsRemoved(Adapter))
-		Adapter->HwOps->hw_irq_enable(&Adapter->Hw,
-					      AQ_VEC_MASK(Adapter));
-	NdisDprReleaseSpinLock(&Adapter->RxLock);
+	if (more && Throttle)
+		Throttle->MoreNblsPending = TRUE;
 }
 
 static VOID AqInterruptDpc(NDIS_HANDLE MiniportInterruptContext,
@@ -104,18 +151,17 @@ static VOID AqInterruptDpc(NDIS_HANDLE MiniportInterruptContext,
 	UNREFERENCED_PARAMETER(MiniportDpcContext);
 	UNREFERENCED_PARAMETER(NdisReserved2);
 
-	AqDpc(MiniportInterruptContext, ReceiveThrottleParameters);
+	AqDpc(MiniportInterruptContext, 0, ReceiveThrottleParameters);
 }
 
 static VOID AqMessageDpc(NDIS_HANDLE MiniportInterruptContext, ULONG MessageId,
 			 PVOID MiniportDpcContext,
 			 PVOID ReceiveThrottleParameters, PVOID NdisReserved2)
 {
-	UNREFERENCED_PARAMETER(MessageId);
 	UNREFERENCED_PARAMETER(MiniportDpcContext);
 	UNREFERENCED_PARAMETER(NdisReserved2);
 
-	AqDpc(MiniportInterruptContext, ReceiveThrottleParameters);
+	AqDpc(MiniportInterruptContext, MessageId, ReceiveThrottleParameters);
 }
 
 /* NDIS can call the four functions below while the chip is not in use. */
@@ -180,6 +226,10 @@ NDIS_STATUS AqInterruptRegister(PAQ_ADAPTER Adapter)
 	}
 
 	Adapter->InterruptType = intr.InterruptType;
+	Adapter->MessageCount = 0;
+	if (intr.InterruptType == NDIS_CONNECT_MESSAGE_BASED &&
+	    intr.MessageInfoTable)
+		Adapter->MessageCount = intr.MessageInfoTable->MessageCount;
 	return NDIS_STATUS_SUCCESS;
 }
 
@@ -191,6 +241,8 @@ NDIS_STATUS AqInterruptRegister(PAQ_ADAPTER Adapter)
 typedef struct _AQ_SYNC {
 	PAQ_ADAPTER Adapter;
 	int Err;
+	ULONG Queue;
+	const PROCESSOR_NUMBER *Processor;
 } AQ_SYNC;
 
 static BOOLEAN AqSyncOn(NDIS_HANDLE SynchronizeContext)
@@ -218,7 +270,7 @@ static BOOLEAN AqSyncOff(NDIS_HANDLE SynchronizeContext)
 /* The result is 0 or a negative error number of the Hardware layer. */
 int AqInterruptOn(PAQ_ADAPTER Adapter)
 {
-	AQ_SYNC sync = { Adapter, 0 };
+	AQ_SYNC sync = { Adapter, 0, 0, NULL };
 
 	NdisMSynchronizeWithInterruptEx(Adapter->InterruptHandle, 0, AqSyncOn,
 					&sync);
@@ -227,7 +279,7 @@ int AqInterruptOn(PAQ_ADAPTER Adapter)
 
 VOID AqInterruptOff(PAQ_ADAPTER Adapter)
 {
-	AQ_SYNC sync = { Adapter, 0 };
+	AQ_SYNC sync = { Adapter, 0, 0, NULL };
 
 	if (!Adapter->InterruptHandle) {
 		Adapter->IrqActive = FALSE;
@@ -236,4 +288,40 @@ VOID AqInterruptOff(PAQ_ADAPTER Adapter)
 
 	NdisMSynchronizeWithInterruptEx(Adapter->InterruptHandle, 0, AqSyncOff,
 					&sync);
+}
+
+static BOOLEAN AqSyncAffinity(NDIS_HANDLE SynchronizeContext)
+{
+	AQ_SYNC *sync = SynchronizeContext;
+	AQ_RX_QUEUE *queue = &sync->Adapter->Rx[sync->Queue];
+
+	if (sync->Processor) {
+		NdisZeroMemory(&queue->Affinity, sizeof(queue->Affinity));
+		queue->Affinity.Group = sync->Processor->Group;
+		queue->Affinity.Mask = (KAFFINITY)1 << sync->Processor->Number;
+		queue->HasProcessor = TRUE;
+	} else {
+		queue->HasProcessor = FALSE;
+	}
+	return TRUE;
+}
+
+/*
+ * RSS: the processor on which the DPC of a queue must run. NULL: the
+ * DPC runs on the processor that got the interrupt. The interrupt
+ * function reads these values, so the change is made with the interrupt
+ * lock (one lock for all messages: MsiSyncWithAllMessages).
+ */
+VOID AqInterruptSetAffinity(PAQ_ADAPTER Adapter, ULONG Queue,
+			    const PROCESSOR_NUMBER *Processor)
+{
+	AQ_SYNC sync = { Adapter, 0, Queue, Processor };
+
+	if (!Adapter->InterruptHandle) {
+		(void)AqSyncAffinity(&sync);
+		return;
+	}
+
+	NdisMSynchronizeWithInterruptEx(Adapter->InterruptHandle, 0,
+					AqSyncAffinity, &sync);
 }

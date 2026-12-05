@@ -9,7 +9,10 @@
 
 /*
  * The OIDs that this file answers. OID_GEN_LINK_PARAMETERS is not in
- * the list: step 1 of the plan has no forced link speed.
+ * the list: step 1 of the plan has no forced link speed. NDIS answers
+ * the queries for the offloads and for RSS from the attributes of the
+ * adapter. OID_GEN_RECEIVE_SCALE_PARAMETERS must be the last entry:
+ * AqSetGeneralAttributes takes it out when the adapter has no RSS.
  */
 NDIS_OID AqSupportedOids[] = {
 	OID_GEN_HARDWARE_STATUS,
@@ -46,19 +49,22 @@ NDIS_OID AqSupportedOids[] = {
 	OID_802_3_XMIT_MORE_COLLISIONS,
 	OID_PNP_QUERY_POWER,
 	OID_PNP_SET_POWER,
+	OID_TCP_OFFLOAD_PARAMETERS,
+	OID_OFFLOAD_ENCAPSULATION,
+	OID_GEN_RECEIVE_SCALE_PARAMETERS,
 };
 
 const ULONG AqSupportedOidsLength = sizeof(AqSupportedOids);
 
 static const char AqVendorDescription[] = AQ_VENDOR_DESCRIPTION;
 
-static VOID AqHwLock(PAQ_ADAPTER Adapter)
+VOID AqHwLock(PAQ_ADAPTER Adapter)
 {
 	KeWaitForSingleObject(&Adapter->HwMutex, Executive, KernelMode, FALSE,
 			      NULL);
 }
 
-static VOID AqHwUnlock(PAQ_ADAPTER Adapter)
+VOID AqHwUnlock(PAQ_ADAPTER Adapter)
 {
 	KeReleaseMutex(&Adapter->HwMutex, FALSE);
 }
@@ -176,7 +182,7 @@ static NDIS_STATUS AqOidQuery(PAQ_ADAPTER Adapter, PNDIS_OID_REQUEST Request)
 
 	case OID_GEN_MAXIMUM_LOOKAHEAD:
 	case OID_GEN_MAXIMUM_FRAME_SIZE:
-		value32 = AQ_MTU;
+		value32 = AqMtu(Adapter);
 		break;
 
 	case OID_GEN_CURRENT_LOOKAHEAD:
@@ -184,17 +190,21 @@ static NDIS_STATUS AqOidQuery(PAQ_ADAPTER Adapter, PNDIS_OID_REQUEST Request)
 		break;
 
 	case OID_GEN_MAXIMUM_TOTAL_SIZE:
+		value32 = Adapter->MaxFrame;
+		break;
+
+	/* One descriptor has one buffer of this size. */
 	case OID_GEN_TRANSMIT_BLOCK_SIZE:
 	case OID_GEN_RECEIVE_BLOCK_SIZE:
-		value32 = AQ_MAX_FRAME;
+		value32 = AQ_BUFFER_SIZE;
 		break;
 
 	case OID_GEN_TRANSMIT_BUFFER_SPACE:
-		value32 = AQ_MAX_FRAME * AQ_TX_DESC_COUNT;
+		value32 = AQ_BUFFER_SIZE * AQ_TX_DESC_COUNT;
 		break;
 
 	case OID_GEN_RECEIVE_BUFFER_SPACE:
-		value32 = AQ_MAX_FRAME * AQ_RX_DESC_COUNT;
+		value32 = AQ_BUFFER_SIZE * AQ_RX_DESC_COUNT * Adapter->RxQueues;
 		break;
 
 	case OID_GEN_VENDOR_ID:
@@ -403,7 +413,7 @@ static NDIS_STATUS AqOidSet(PAQ_ADAPTER Adapter, PNDIS_OID_REQUEST Request)
 		if (length < needed)
 			goto too_short;
 		value = *(PULONG)buffer;
-		if (value > AQ_MTU)
+		if (value > AqMtu(Adapter))
 			return NDIS_STATUS_INVALID_DATA;
 		Adapter->Lookahead = value;
 		break;
@@ -452,6 +462,27 @@ static NDIS_STATUS AqOidSet(PAQ_ADAPTER Adapter, PNDIS_OID_REQUEST Request)
 			goto too_short;
 		status = AqSetPower(Adapter,
 				    *(PNDIS_DEVICE_POWER_STATE)buffer);
+		break;
+
+	case OID_TCP_OFFLOAD_PARAMETERS:
+		status = AqOidOffloadParameters(Adapter, buffer, length,
+						&needed);
+		if (status == NDIS_STATUS_INVALID_LENGTH)
+			goto too_short;
+		break;
+
+	case OID_OFFLOAD_ENCAPSULATION:
+		status = AqOidOffloadEncapsulation(Adapter, buffer, length,
+						   &needed);
+		if (status == NDIS_STATUS_INVALID_LENGTH)
+			goto too_short;
+		break;
+
+	case OID_GEN_RECEIVE_SCALE_PARAMETERS:
+		status = AqOidRssParameters(Adapter, buffer, length, &needed);
+		if (status == NDIS_STATUS_INVALID_LENGTH)
+			goto too_short;
+		needed = length;
 		break;
 
 	default:
