@@ -64,9 +64,32 @@ static VOID AqHwUnlock(PAQ_ADAPTER Adapter)
 }
 
 /*
+ * The total number of bytes, as aq_nic.c:1060 aq_nic_get_stats makes it:
+ * the one counter of the firmware when it has a value, and the sum of
+ * the counters for each frame type when it does not.
+ */
+static ULONG64 AqRxOctets(const struct aq_stats_s *Stats)
+{
+	if (Stats->brc)
+		return Stats->brc;
+	return Stats->ubrc + Stats->mbrc + Stats->bbrc;
+}
+
+static ULONG64 AqTxOctets(const struct aq_stats_s *Stats)
+{
+	if (Stats->btc)
+		return Stats->btc;
+	return Stats->ubtc + Stats->mbtc + Stats->bbtc;
+}
+
+/*
  * The frame and byte counters come from the firmware, as Upstream gets
  * them (aq_nic.c:1060 aq_nic_get_stats). The service work reads them
  * one time in each second.
+ *
+ * The B0 firmware interface of Atlantic 2 gives only the total number
+ * of bytes (hw_atl2_utils_fw.c, aq_a2_fill_b0_stats). So for Atlantic 2
+ * the driver does not report the byte counters for each frame type.
  */
 static VOID AqFillStatistics(PAQ_ADAPTER Adapter, NDIS_STATISTICS_INFO *Info)
 {
@@ -88,13 +111,15 @@ static VOID AqFillStatistics(PAQ_ADAPTER Adapter, NDIS_STATISTICS_INFO *Info)
 		NDIS_STATISTICS_FLAGS_VALID_BROADCAST_FRAMES_XMIT |
 		NDIS_STATISTICS_FLAGS_VALID_BYTES_XMIT |
 		NDIS_STATISTICS_FLAGS_VALID_XMIT_ERROR |
-		NDIS_STATISTICS_FLAGS_VALID_XMIT_DISCARDS |
-		NDIS_STATISTICS_FLAGS_VALID_DIRECTED_BYTES_RCV |
-		NDIS_STATISTICS_FLAGS_VALID_MULTICAST_BYTES_RCV |
-		NDIS_STATISTICS_FLAGS_VALID_BROADCAST_BYTES_RCV |
-		NDIS_STATISTICS_FLAGS_VALID_DIRECTED_BYTES_XMIT |
-		NDIS_STATISTICS_FLAGS_VALID_MULTICAST_BYTES_XMIT |
-		NDIS_STATISTICS_FLAGS_VALID_BROADCAST_BYTES_XMIT;
+		NDIS_STATISTICS_FLAGS_VALID_XMIT_DISCARDS;
+	if (!AqIsAtlantic2(Adapter))
+		Info->SupportedStatistics |=
+			NDIS_STATISTICS_FLAGS_VALID_DIRECTED_BYTES_RCV |
+			NDIS_STATISTICS_FLAGS_VALID_MULTICAST_BYTES_RCV |
+			NDIS_STATISTICS_FLAGS_VALID_BROADCAST_BYTES_RCV |
+			NDIS_STATISTICS_FLAGS_VALID_DIRECTED_BYTES_XMIT |
+			NDIS_STATISTICS_FLAGS_VALID_MULTICAST_BYTES_XMIT |
+			NDIS_STATISTICS_FLAGS_VALID_BROADCAST_BYTES_XMIT;
 
 	Info->ifHCInUcastPkts = stats->uprc;
 	Info->ifHCInMulticastPkts = stats->mprc;
@@ -102,7 +127,7 @@ static VOID AqFillStatistics(PAQ_ADAPTER Adapter, NDIS_STATISTICS_INFO *Info)
 	Info->ifHCInUcastOctets = stats->ubrc;
 	Info->ifHCInMulticastOctets = stats->mbrc;
 	Info->ifHCInBroadcastOctets = stats->bbrc;
-	Info->ifHCInOctets = stats->ubrc + stats->mbrc + stats->bbrc;
+	Info->ifHCInOctets = AqRxOctets(stats);
 	Info->ifInErrors = stats->erpr + Adapter->Counters.RxErrors;
 	Info->ifInDiscards = stats->dpc + Adapter->Counters.RxDropped;
 
@@ -112,7 +137,7 @@ static VOID AqFillStatistics(PAQ_ADAPTER Adapter, NDIS_STATISTICS_INFO *Info)
 	Info->ifHCOutUcastOctets = stats->ubtc;
 	Info->ifHCOutMulticastOctets = stats->mbtc;
 	Info->ifHCOutBroadcastOctets = stats->bbtc;
-	Info->ifHCOutOctets = stats->ubtc + stats->mbtc + stats->bbtc;
+	Info->ifHCOutOctets = AqTxOctets(stats);
 	Info->ifOutErrors = stats->erpt;
 	Info->ifOutDiscards = Adapter->Counters.TxDropped;
 }

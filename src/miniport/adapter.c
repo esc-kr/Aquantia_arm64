@@ -682,22 +682,25 @@ static NDIS_STATUS AqSetGeneralAttributes(PAQ_ADAPTER Adapter)
 		NDIS_STATISTICS_XMIT_ERROR_SUPPORTED |
 		NDIS_STATISTICS_RCV_ERROR_SUPPORTED |
 		NDIS_STATISTICS_RCV_NO_BUFFER_SUPPORTED |
-		NDIS_STATISTICS_DIRECTED_BYTES_XMIT_SUPPORTED |
 		NDIS_STATISTICS_DIRECTED_FRAMES_XMIT_SUPPORTED |
-		NDIS_STATISTICS_MULTICAST_BYTES_XMIT_SUPPORTED |
 		NDIS_STATISTICS_MULTICAST_FRAMES_XMIT_SUPPORTED |
-		NDIS_STATISTICS_BROADCAST_BYTES_XMIT_SUPPORTED |
 		NDIS_STATISTICS_BROADCAST_FRAMES_XMIT_SUPPORTED |
-		NDIS_STATISTICS_DIRECTED_BYTES_RCV_SUPPORTED |
 		NDIS_STATISTICS_DIRECTED_FRAMES_RCV_SUPPORTED |
-		NDIS_STATISTICS_MULTICAST_BYTES_RCV_SUPPORTED |
 		NDIS_STATISTICS_MULTICAST_FRAMES_RCV_SUPPORTED |
-		NDIS_STATISTICS_BROADCAST_BYTES_RCV_SUPPORTED |
 		NDIS_STATISTICS_BROADCAST_FRAMES_RCV_SUPPORTED |
 		NDIS_STATISTICS_BYTES_RCV_SUPPORTED |
 		NDIS_STATISTICS_BYTES_XMIT_SUPPORTED |
 		NDIS_STATISTICS_RCV_DISCARDS_SUPPORTED |
 		NDIS_STATISTICS_GEN_STATISTICS_SUPPORTED;
+	/* See AqFillStatistics in oid.c. */
+	if (!AqIsAtlantic2(Adapter))
+		gen.SupportedStatistics |=
+			NDIS_STATISTICS_DIRECTED_BYTES_XMIT_SUPPORTED |
+			NDIS_STATISTICS_MULTICAST_BYTES_XMIT_SUPPORTED |
+			NDIS_STATISTICS_BROADCAST_BYTES_XMIT_SUPPORTED |
+			NDIS_STATISTICS_DIRECTED_BYTES_RCV_SUPPORTED |
+			NDIS_STATISTICS_MULTICAST_BYTES_RCV_SUPPORTED |
+			NDIS_STATISTICS_BROADCAST_BYTES_RCV_SUPPORTED;
 	gen.SupportedPauseFunctions = NdisPauseFunctionsUnsupported;
 	gen.AutoNegotiationFlags =
 		NDIS_LINK_STATE_XMIT_LINK_SPEED_AUTO_NEGOTIATED |
@@ -748,6 +751,11 @@ static VOID AqAdapterFree(PAQ_ADAPTER Adapter)
 		NdisMUnmapIoSpace(Adapter->MiniportHandle, Adapter->Mmio,
 				  Adapter->MmioLength);
 		Adapter->Mmio = NULL;
+	}
+
+	if (Adapter->Hw.priv) {
+		NdisFreeMemory(Adapter->Hw.priv, 0, 0);
+		Adapter->Hw.priv = NULL;
 	}
 
 	NdisFreeSpinLock(&Adapter->TxLock);
@@ -809,6 +817,22 @@ NDIS_STATUS AqInitializeEx(NDIS_HANDLE NdisMiniportHandle,
 	AqCfgStart(adapter, caps);
 	adapter->Hw.mmio = adapter->Mmio;
 	adapter->Hw.aq_nic_cfg = &adapter->Cfg;
+
+	/*
+	 * As aq_pci_func.c:251 aq_pci_probe: no PTP clock is selected, and
+	 * the Hardware layer of Atlantic 2 gets memory for its own data.
+	 */
+	adapter->Hw.clk_select = -1;
+	if (caps->priv_data_len) {
+		adapter->Hw.priv = NdisAllocateMemoryWithTagPriority(
+			NdisMiniportHandle, caps->priv_data_len, AQ_POOL_TAG,
+			NormalPoolPriority);
+		if (!adapter->Hw.priv) {
+			status = NDIS_STATUS_RESOURCES;
+			goto fail;
+		}
+		NdisZeroMemory(adapter->Hw.priv, caps->priv_data_len);
+	}
 
 	status = AqRegisterDma(adapter);
 	if (status != NDIS_STATUS_SUCCESS)

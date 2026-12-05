@@ -24,6 +24,9 @@ aq_ring.c aq_ring.h aq_rss.h aq_utils.h aq_vec.c aq_pci_func.c aq_pci_func.h
 hw_atl/hw_atl_b0.c hw_atl/hw_atl_b0.h hw_atl/hw_atl_b0_internal.h
 hw_atl/hw_atl_llh.c hw_atl/hw_atl_llh.h hw_atl/hw_atl_llh_internal.h
 hw_atl/hw_atl_utils.c hw_atl/hw_atl_utils.h hw_atl/hw_atl_utils_fw2x.c
+hw_atl2/hw_atl2.c hw_atl2/hw_atl2.h hw_atl2/hw_atl2_internal.h
+hw_atl2/hw_atl2_llh.c hw_atl2/hw_atl2_llh.h hw_atl2/hw_atl2_llh_internal.h
+hw_atl2/hw_atl2_utils.c hw_atl2/hw_atl2_utils.h hw_atl2/hw_atl2_utils_fw.c
 """
 
 # Rules that more than one file uses.
@@ -59,6 +62,42 @@ C_INCLUDES = """
 #include "aq_hw.h"
 #include "hw_atl_llh.h"
 #include "hw_atl_llh_internal.h"
+"""
+
+# The adapter firmware reads and writes these structures. The numbers are
+# those of the Linux layout; tools/layout_check.py compares them with clang.
+
+LAYOUT_NOTE = """
+/*
+ * The Port: these structures must have the layout that Linux gives them,
+ * because the firmware of the adapter reads and writes them. The numbers
+ * are from the Upstream header on Linux (tools/layout_check.py). The build
+ * stops if the Microsoft compiler gives a different size or offset.
+ */
+"""
+
+A1_LAYOUT = LAYOUT_NOTE + """AQ_STATIC_ASSERT(sizeof(struct hw_atl_utils_mbox_header) == 12);
+AQ_STATIC_ASSERT(sizeof(struct hw_atl_stats_s) == 60);
+AQ_STATIC_ASSERT(sizeof(struct hw_atl_utils_mbox) == 372);
+AQ_STATIC_ASSERT(offsetof(struct hw_atl_utils_mbox, info) == 72);
+AQ_STATIC_ASSERT(sizeof(struct hw_atl_utils_fw_rpc) == 88);
+AQ_STATIC_ASSERT(sizeof(struct hw_atl_utils_settings) == 156);
+"""
+
+A2_LAYOUT = LAYOUT_NOTE + """AQ_STATIC_ASSERT(sizeof(struct fw_interface_in) == 2652);
+AQ_STATIC_ASSERT(offsetof(struct fw_interface_in, link_control) == 16);
+AQ_STATIC_ASSERT(offsetof(struct fw_interface_in, link_options) == 24);
+AQ_STATIC_ASSERT(offsetof(struct fw_interface_in, sleep_proxy) == 40);
+AQ_STATIC_ASSERT(offsetof(struct fw_interface_in, pause_quanta) == 2436);
+AQ_STATIC_ASSERT(offsetof(struct fw_interface_in, request_policy) == 2648);
+AQ_STATIC_ASSERT(sizeof(struct fw_interface_out) == 4096);
+AQ_STATIC_ASSERT(offsetof(struct fw_interface_out, version) == 4);
+AQ_STATIC_ASSERT(offsetof(struct fw_interface_out, link_status) == 20);
+AQ_STATIC_ASSERT(offsetof(struct fw_interface_out, phy_health_monitor) == 1568);
+AQ_STATIC_ASSERT(offsetof(struct fw_interface_out, lkp_link_caps) == 1632);
+AQ_STATIC_ASSERT(offsetof(struct fw_interface_out, stats) == 1792);
+AQ_STATIC_ASSERT(offsetof(struct fw_interface_out, filter_caps) == 1908);
+AQ_STATIC_ASSERT(offsetof(struct fw_interface_out, trace) == 2048);
 """
 
 # The interface between the Hardware layer and the Miniport layer.
@@ -179,6 +218,7 @@ AQ_PCI_FUNC_C = {
         ("text", """
 #include "aq_hw.h"
 #include "hw_atl_b0.h"
+#include "hw_atl2.h"
 """),
         ("lines", "aq_pci_func.c", 58, 94),
         ("funcs", "aq_pci_func.c", "aq_pci_probe_get_hw_by_id"),
@@ -186,8 +226,6 @@ AQ_PCI_FUNC_C = {
     "rules": [
         ("re", r"^\t\{ AQ_DEVICE_ID_\w+,\tAQ_HWREV_1,.*\n", "", 5,
          "Revision A0 chips: their operations (hw_atl_a0.c) are not in the Port."),
-        ("re", r"^\t\{ AQ_DEVICE_ID_\w+,\t+AQ_HWREV_ANY,\t&hw_atl2_ops,.*\n", "", 8,
-         "Atlantic 2 comes with step 2 of the plan."),
         ("lit", "static int aq_pci_probe_get_hw_by_id(struct pci_dev *pdev,",
          "int aq_pci_probe_get_hw_by_id(u16 vendor, u16 device, u8 revision,", 1,
          "The Miniport layer reads the three numbers from the PCI configuration."),
@@ -204,6 +242,7 @@ HW_ATL_UTILS_C = {
     "sources": "hw_atl/hw_atl_utils.c",
     "parts": [
         ("text", C_INCLUDES),
+        ("text", A1_LAYOUT),
         ("lines", "hw_atl/hw_atl_utils.c", 20, 65),
         ("funcs", "hw_atl/hw_atl_utils.c", """
             hw_atl_utils_initfw hw_atl_utils_soft_reset_flb
@@ -344,8 +383,206 @@ HW_ATL_LLH_C = {
     "before": [("text", C_INCLUDES)],
 }
 
+# Atlantic 2
+
+A2_C_INCLUDES = C_INCLUDES + """
+#include "hw_atl_b0.h"
+#include "hw_atl2.h"
+#include "hw_atl2_utils.h"
+#include "hw_atl2_llh.h"
+#include "hw_atl2_internal.h"
+#include "hw_atl2_llh_internal.h"
+"""
+
+PTP_LATER = "PTP comes with step 5 of the plan."
+
+HW_ATL2_H = {
+    "out": "hw_atl2.h",
+    "sources": "hw_atl2/hw_atl2.h",
+    "parts": [("whole", "hw_atl2/hw_atl2.h")],
+    "rules": [
+        ("lit", '#include "aq_common.h"', '#include "aq_hw.h"', 1,
+         "The Port has one interface header."),
+    ],
+}
+
+HW_ATL2_INTERNAL_H = {
+    "out": "hw_atl2_internal.h",
+    "sources": "hw_atl2/hw_atl2_internal.h",
+    "parts": [("whole", "hw_atl2/hw_atl2_internal.h")],
+}
+
+HW_ATL2_LLH_INTERNAL_H = {
+    "out": "hw_atl2_llh_internal.h",
+    "sources": "hw_atl2/hw_atl2_llh_internal.h",
+    "parts": [("whole", "hw_atl2/hw_atl2_llh_internal.h")],
+}
+
+HW_ATL2_UTILS_H = {
+    "out": "hw_atl2_utils.h",
+    "sources": "hw_atl2/hw_atl2_utils.h",
+    "parts": [("whole", "hw_atl2/hw_atl2_utils.h")],
+    "rules": packed(3) + [
+        ("lit", "union __packed {", "union {", 1,
+         "The union is inside a structure that has #pragma pack(1)."),
+        ("res", r"^\tstruct __packed \{\n(.*?)^\t\} (\w+);$",
+         r"#pragma pack(push, 1)\n\tstruct {\n\1\t} \2;\n#pragma pack(pop)", 2,
+         "__packed is a GCC attribute. #pragma pack(1) gives the same layout."),
+    ],
+}
+
+HW_ATL2_UTILS_C = {
+    "out": "hw_atl2_utils.c",
+    "sources": "hw_atl2/hw_atl2_utils.c",
+    "parts": [
+        ("text", A2_C_INCLUDES),
+        ("lines", "hw_atl2/hw_atl2_utils.c", 14, 32),
+        ("funcs", "hw_atl2/hw_atl2_utils.c", """
+            hw_atl2_utils_initfw hw_atl2_mcp_boot_complete
+            hw_atl2_utils_soft_reset
+        """),
+    ],
+    "rules": poll_rules(2, 0),
+}
+
+HW_ATL2_UTILS_FW_C = {
+    "out": "hw_atl2_utils_fw.c",
+    "sources": "hw_atl2/hw_atl2_utils_fw.c",
+    "parts": [
+        ("text", A2_C_INCLUDES),
+        ("text", A2_LAYOUT),
+        ("lines", "hw_atl2/hw_atl2_utils_fw.c", 16, 72),
+        ("funcs", "hw_atl2/hw_atl2_utils_fw.c", """
+            hw_atl2_shared_buffer_read_block hw_atl2_shared_buffer_finish_ack
+            aq_a2_fw_init aq_a2_fw_deinit a2_link_speed_mask2fw
+            a2_fw_lkp_to_mask aq_a2_fw_set_link_speed
+            aq_a2_fw_set_mpi_flow_control aq_a2_fw_upd_eee_rate_bits
+            aq_a2_fw_set_state aq_a2_fw_update_link_status
+            aq_a2_fw_get_mac_permanent aq_a2_fill_a0_stats
+            aq_a2_fill_b0_stats aq_a2_fw_update_stats aq_a2_fw_renegotiate
+            hw_atl2_utils_get_fw_version hw_atl2_utils_get_filter_caps
+        """),
+        ("lines", "hw_atl2/hw_atl2_utils_fw.c", 699, 718),
+    ],
+    "rules": poll_rules(2, 0) + [
+        ("res", r"^#define hw_atl2_shared_buffer_read_safe\(HW, ITEM, DATA\) "
+                r"\\\n\(\{\\\n.*?^\}\)$",
+         r"#define hw_atl2_shared_buffer_read_safe(HW, ITEM, DATA) \\\n"
+         r"\thw_atl2_shared_buffer_read_block((HW), \\\n"
+         r"\t\t(u32)(offsetof(struct fw_interface_out, ITEM) / sizeof(u32) + \\\n"
+         r"\t\t      AQ_BUILD_BUG_ON_ZERO((offsetof(struct fw_interface_out, ITEM) % \\\n"
+         r"\t\t\t\t\t    sizeof(u32)) != 0)), \\\n"
+         r"\t\t(u32)(sizeof(((struct fw_interface_out *)0)->ITEM) / sizeof(u32) + \\\n"
+         r"\t\t      AQ_BUILD_BUG_ON_ZERO((sizeof(((struct fw_interface_out *)0)->ITEM) % \\\n"
+         r"\t\t\t\t\t    sizeof(u32)) != 0)), \\\n"
+         r"\t\t(DATA))", 1,
+         "The Microsoft compiler has no statement that gives a value. The two "
+         "build checks are now parts of the two numbers; see aq_compat.h."),
+        ("re", r"^\t\.(set_power|get_mac_temp|get_phy_temp|set_eee_rate|"
+               r"get_eee_rate|set_flow_control|get_flow_control|set_phyloopback|"
+               r"set_downshift)\s*= aq_a2_fw_\w+,\n", "", 9,
+         "These firmware operations come with later steps of the plan."),
+    ],
+}
+
+HW_ATL2_C = {
+    "out": "hw_atl2.c",
+    "sources": "hw_atl2/hw_atl2.c",
+    "parts": [
+        ("text", A2_C_INCLUDES),
+        ("lines", "hw_atl2/hw_atl2.c", 21, 22),
+        ("lines", "hw_atl2/hw_atl2.c", 33, 98),
+        ("funcs", "hw_atl2/hw_atl2.c", """
+            hw_atl2_sem_act_rslvr_get hw_atl2_hw_reset hw_atl2_tc_ptp_set
+            hw_atl2_hw_queue_to_tc_map_set hw_atl2_hw_qos_set
+            hw_atl2_hw_rss_set hw_atl2_hw_init_tx_path
+            hw_atl2_hw_init_new_rx_filters
+            hw_atl2_hw_new_rx_filter_vlan_promisc
+            hw_atl2_hw_new_rx_filter_promisc hw_atl2_act_rslvr_table_set
+            hw_atl2_hw_init_rx_path hw_atl2_hw_mac_addr_set hw_atl2_hw_init
+            hw_atl2_hw_ring_rx_init hw_atl2_hw_ring_tx_init
+        """),
+        ("lines", "hw_atl2/hw_atl2.c", 757, 757),
+        ("funcs", "hw_atl2/hw_atl2.c", """
+            hw_atl2_hw_packet_filter_set hw_atl2_hw_multicast_list_set
+            hw_atl2_hw_interrupt_moderation_set hw_atl2_hw_stop
+            hw_atl2_utils_get_hw_stats
+        """),
+        ("lines", "hw_atl2/hw_atl2.c", 1605, 1664),
+    ],
+    "rules": poll_rules(1, 0) + [
+        ("re", r"^\t\.(hw_filter_\w+|hw_tc_rate_limit_set|hw_get_regs|"
+               r"hw_set_loopback|hw_get_ptp_ts|hw_adj_\w+|hw_gpio_pulse|"
+               r"enable_ptp|hw_ring_tx_ptp_get_ts|rx_extract_ts|"
+               r"hw_tx_ptp_ring_init|hw_rx_ptp_ring_init|hw_get_clk_sel)"
+               r"\s*= (hw_atl\w+|aq_get_ptp_ts),\n", "", 18,
+         "These chip operations come with later steps of the plan."),
+        ("re", r"\bIFF_(PROMISC|ALLMULTI|MULTICAST|BROADCAST|UNICAST_FLT)\b",
+         r"AQ_IFF_\1", 2,
+         "The Windows header ws2ipdef.h gives IFF_BROADCAST and IFF_MULTICAST "
+         "other values, so the Port has its own names for the Linux flags."),
+        ("re", r"^\ts8 clk_sel;\n", "", 1, PTP_LATER),
+        ("res", r"^\tclk_sel = READ_ONCE\(self->clk_select\);\n.*?1 : 0\);\n\n",
+         "", 1, PTP_LATER),
+        ("re", r"^\tif \(!res && aq_ptp_ring\(aq_ring->aq_nic, aq_ring\)\)\n"
+               r"\t\tres = hw_atl2_hw_[rt]x_ptp_ring_init\(self, aq_ring\);\n\n",
+         "", 2, PTP_LATER),
+        ("re", r"index = (priv->art_base_index \+ HW_ATL2_RPF_\w+_INDEX(?: \+ i)?);",
+         r"index = (u8)(\1);", 5,
+         "Narrowing to u8 made explicit; Upstream has the same narrowing."),
+        ("lit", "HW_ATL2_RPF_TAG_PCP_MASK, action);",
+         "(u32)HW_ATL2_RPF_TAG_PCP_MASK, action);", 1,
+         "The mask is 7 << 29, a negative int. The Microsoft compiler reports "
+         "its change to u32."),
+        ("lit", "(i == priv->l2_filters_base_index) ?",
+         "((u32)i == priv->l2_filters_base_index) ?", 1,
+         "The Microsoft compiler reports a compare of signed with unsigned."),
+        ("lit", "self->aq_nic_cfg->tx_itr = hw_atl2_timers_table_tx_ [speed_index][1] * 2;",
+         "self->aq_nic_cfg->tx_itr = (u16)(hw_atl2_timers_table_tx_[speed_index][1] * 2);", 1,
+         "Narrowing to u16 made explicit; the table values are below 0x200."),
+        ("lit", "self->aq_nic_cfg->rx_itr = hw_atl2_timers_table_rx_ [speed_index][1] * 2;",
+         "self->aq_nic_cfg->rx_itr = (u16)(hw_atl2_timers_table_rx_[speed_index][1] * 2);", 1,
+         "Narrowing to u16 made explicit; the table values are below 0x200."),
+    ],
+}
+
+HW_ATL2_LLH_H = {
+    "out": "hw_atl2_llh.h",
+    "sources": "hw_atl2/hw_atl2_llh.c",
+    "auto": "hw_atl2/hw_atl2_llh.c",
+    "before": [("text", """
+#ifndef HW_ATL2_LLH_H
+#define HW_ATL2_LLH_H
+
+#include "aq_compat.h"
+
+struct aq_hw_s;
+""")],
+    "after": [("text", "#endif /* HW_ATL2_LLH_H */")],
+}
+
+HW_ATL2_LLH_C = {
+    "out": "hw_atl2_llh.c",
+    "sources": "hw_atl2/hw_atl2_llh.c",
+    "auto": "hw_atl2/hw_atl2_llh.c",
+    "before": [("text", """
+#include "aq_hw.h"
+#include "hw_atl2_llh.h"
+#include "hw_atl2_llh_internal.h"
+""")],
+    "rules": [
+        ("re", r"^\treturn (aq_hw_write_reg\(aq_hw, "
+               r"HW_ATL2_(?:MIF_BOOT_REG|MCP_HOST_REQ_INT_CLR)_ADR,)", r"\t\1", 2,
+         "A function of the type void gives no value; the Microsoft compiler "
+         "reports the return of one."),
+    ],
+}
+
 FILES = [
     AQ_HW_H, HW_ATL_UTILS_H, HW_ATL_LLH_INTERNAL_H, HW_ATL_B0_INTERNAL_H,
     HW_ATL_B0_H, AQ_HW_UTILS_C, AQ_PCI_FUNC_C, HW_ATL_UTILS_C,
     HW_ATL_UTILS_FW2X_C, HW_ATL_B0_C, HW_ATL_LLH_H, HW_ATL_LLH_C,
+    HW_ATL2_H, HW_ATL2_INTERNAL_H, HW_ATL2_LLH_INTERNAL_H, HW_ATL2_UTILS_H,
+    HW_ATL2_UTILS_C, HW_ATL2_UTILS_FW_C, HW_ATL2_C, HW_ATL2_LLH_H,
+    HW_ATL2_LLH_C,
 ]
