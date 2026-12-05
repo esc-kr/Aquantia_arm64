@@ -23,7 +23,8 @@ The result: the old files were not kept. Step 1 replaced them.
 | Fact | Source |
 |---|---|
 | Steps 1 and 2 are written: the **Hardware layer** and the **Miniport layer** of the **Minimum data path** on **Atlantic 1** and **Atlantic 2** | `src/hw`, `src/miniport` |
-| Steps 1 and 2 are **Build-proven**: the driver builds for ARM64 and x64 with zero warnings, and the INF passes InfVerif | Workflow `build`, jobs "Driver ARM64" and "Driver x64" |
+| Step 3 is written: checksum offload, large send, jumbo frames and RSS | `src/miniport/offload.c`, `rss.c`, `send.c`, `receive.c`, `interrupt.c`; `src/atlantic.inx` |
+| Steps 1 to 3 are **Build-proven**: the driver builds for ARM64 and x64 with zero warnings, and the INF passes InfVerif | Workflow `build`, jobs "Driver ARM64" and "Driver x64" |
 | `src/hw` is equal to the text that `tools/port.py` makes from **Upstream** | Workflow `build`, job "Hardware layer equals Upstream" |
 | The structures that the firmware reads and writes have the Linux layout: 65 structures with 378 bit-fields, for ARM64 and x64 | The same job, step "Compare the firmware structures with their Linux layout" (`tools/layout_check.py`); the `AQ_STATIC_ASSERT` lines of `src/hw`, which the Microsoft compiler checks |
 | The driver was never run. No ARM64 code was run | [HARDWARE-TEST.md](HARDWARE-TEST.md) is the next action |
@@ -57,10 +58,12 @@ src/miniport/                   Miniport layer (knows Windows), written by hand
     driver.c                    DriverEntry, unload
     adapter.c                   initialize, halt, pause, restart, shutdown, PnP event, hang check, reset
     oid.c                       OID requests
-    send.c                      send path, send cancel, send completion
-    receive.c                   receive indication, return of buffers
-    interrupt.c                 interrupt and deferred work
+    send.c                      send path, send cancel, send completion, checksum and large send
+    receive.c                   receive queues, receive indication, return of buffers
+    interrupt.c                 interrupt and deferred work, one vector for each receive queue
     link.c                      link state to Windows, service timer
+    offload.c                   settings of the registry, offload capabilities and offload OIDs
+    rss.c                       RSS capabilities and the RSS OID
 src/hw/                         Hardware layer (knows the chip, calls no NDIS function)
     aq_compat.h                 written by hand: the Linux names that the Upstream text uses
     aq_hw.h                     the one interface between the two layers
@@ -158,11 +161,52 @@ Exit: **Build-proven** with both generations.
 
 ## Step 3: Offloads, jumbo frames, RSS
 
-| Feature | **Upstream** | Windows side |
+The **Hardware layer** had all functions of this step after steps 1 and 2. Step 3 changes only the **Miniport layer** and the install file.
+
+| Feature | **Upstream** | **Miniport layer** |
 |---|---|---|
-| Checksum and large send offload | `hw_atl_b0_hw_offload_set` (`hw_atl_b0.c:273`), context descriptors in `_hw_ring_tx_xmit` (`:661`) | Offload capabilities and the offload OIDs; per-frame offload data |
-| Jumbo frames | Ring init with a larger frame size (`:758`) | MTU setting in the INF and the attributes |
-| RSS | `hw_atl_b0_hw_rss_hash_set` (`:209`), `_hw_rss_set` (`:237`) | RSS capabilities and the RSS OID; one RX ring per queue |
+| Checksum offload, send | `aq_nic_map_skb` (`aq_nic.c:703`) sets `is_ip_cso`, `is_tcp_cso` and `is_udp_cso` on the first data descriptor | `AqTxGetInfo` and `AqTxFrame` (`src/miniport/send.c`) set the same members from the checksum data that Windows gives with the frame |
+| Checksum offload, receive | `hw_atl_b0_hw_offload_set` (`hw_atl_b0.c:273`), `aq_rx_checksum` (`aq_ring.c:392`) | `AqRxChecksumInfo` (`receive.c`) reports only a good checksum, only for a frame in one buffer, and only after Windows set the encapsulation |
+| Large send | Context descriptor in `aq_nic_map_skb` and `hw_atl_b0_hw_ring_tx_xmit` (`hw_atl_b0.c:661`) | Large send version 2 for IPv4 and IPv6. `AqTxLsoHeaders` (`send.c`) makes the headers equal to those of Linux: see the table below |
+| Jumbo frames | Receive buffers of 2048 bytes; a longer frame comes in more descriptors (`__aq_ring_rx_clean`, `aq_ring.c:581`) | `*JumboPacket` from 1514 to 9014 bytes. `AqRxAdd` (`receive.c`) joins the buffers of a frame; `AqTxCopy` (`send.c`) uses one descriptor for each 2048 bytes |
+| RSS | `aq_nic_cfg_update_num_vecs` (`aq_nic.c:66`), `aq_nic_rss_init` (`aq_nic.c:45`), `hw_atl_b0_hw_rss_hash_set` (`hw_atl_b0.c:209`), `_hw_rss_set` (`:237`) | Up to 8 receive queues, each with its ring and its interrupt vector (`AqQueueCount` in `adapter.c`). `AqOidRssParameters` (`rss.c`) gives the table and the key of Windows to the chip, and `AqMessageIsr` (`interrupt.c`) runs the DPC of a queue on the processor that Windows gave |
+| Settings | `ethtool` of Linux | 10 standardized keywords in `src/atlantic.inx`, which `AqReadSettings` (`offload.c`) reads; `OID_TCP_OFFLOAD_PARAMETERS`, `OID_OFFLOAD_ENCAPSULATION`, `OID_GEN_RECEIVE_SCALE_PARAMETERS` |
+
+### The headers of a large send frame
+
+**Upstream** changes no header field of a large frame, so the chip was proven only with the headers that Linux makes. Windows makes different headers. The driver changes its copy of the frame:
+
+| Field | Windows, large send version 2 | Linux | Source |
+|---|---|---|---|
+| IPv4 total length | 0 | The length | Microsoft, "Offloading the segmentation of large TCP packets"; Linux `net/ipv4/ip_output.c:108` |
+| IPv4 header checksum | Not set | Valid | The same Microsoft page; Linux `net/ipv4/ip_output.c:109` |
+| IPv6 payload length | 0 | The length | The same Microsoft page; Linux `net/ipv6/ip6_output.c:354` |
+| TCP checksum | The sum of the addresses and the protocol | The same sum, with the TCP length | The same Microsoft page; Linux `include/net/tcp.h:2488`, `include/net/ip6_checksum.h:60` |
+
+The Linux lines are those of the tree at the pinned commit.
+
+### Differences from Upstream in step 3
+
+| Item | **Port** | **Upstream** |
+|---|---|---|
+| Send rings | One, on vector 0 | One for each vector (`aq_vec.c`) |
+| Interrupt messages | One for each receive queue. The link state is read one time in each second | Also one for the link state and one for PTP (`aq_nic.c:66`) |
+| RSS before Windows sets it, and after Windows switches it off | All frames go to ring 0 | The frames are spread on all rings (`aq_nic.c:45`) |
+| Hash value of a received frame | Not given to Windows | Given to Linux (`aq_ring.c`, `skb_set_hash`) |
+| Frame types with a hash on **Atlantic 2** | The types that the last request of Windows named (`AqRssHashTypes` in `rss.c`), from the four that the driver reports: IPv4, TCP on IPv4, IPv6, TCP on IPv6 | All types of the register, UDP also (`hw_atl2.c:595`, `HW_ATL2_RPF_RSS_HASH_TYPE_ALL`) |
+| A failed start | The driver stops the rings and the chip (`AqChipStop` in `adapter.c`), as `aq_ndev_open` does with `aq_nic_stop` (`aq_main.c:73`) | The same |
+| Largest TCP payload of a large frame | 32768 bytes: at most 17 data descriptors of 2048 bytes | The frame of Linux: at most 18 data parts (the linear part and `MAX_SKB_FRAGS` = 17 fragments, Linux `net/Kconfig:292`) |
+| Checksum for an IPv4 frame with IP options or an IPv6 frame with extension headers | The driver tells Windows that it cannot do it | No test of the headers |
+| Large send for an IPv6 frame with extension headers | The driver tells Windows that it cannot do it, and drops such a frame | "Bad GSO mode" and no send when the header after the IPv6 header is not TCP or UDP (`aq_nic.c:737`) |
+
+### Not in step 3
+
+| Item | State | When |
+|---|---|---|
+| VLAN tag insert and strip (`is_vlan_tx_insert`, `is_vlan_rx_strip`) | Off (`AqCfgStart`). The **Hardware layer** has the code | No step |
+| LRO (Windows: receive segment coalescing) | Off (`cfg->is_lro`). The **Hardware layer** has the code | No step |
+| Large send version 1, UDP segmentation | Not offered. **Upstream** has `NETIF_F_GSO_UDP_L4` for UDP | No step |
+| More than one send ring | See the differences | No step |
 
 ## Step 4: Wake-on-LAN and flow control
 
@@ -189,7 +233,13 @@ The procedure, with the commands, is [HARDWARE-TEST.md](HARDWARE-TEST.md): prepa
 |---|---|
 | A run of the driver on an adapter | The **Port** is **Build-proven** only. No code of it was run, on ARM64 or on x64 |
 | The interrupt type that Windows gives the adapter | The chip gets a different mode for line, MSI and MSI-X (`hw_atl_b0.c`, `aq_hw_atl_igcr_table_`). The driver reads the type from the PCI capabilities (`AqIrqType` in `src/miniport/adapter.c`); no test proved that function |
-| The order of the RX descriptor reads on ARM64 | `hw_atl_b0_hw_ring_rx_receive` reads the status of a descriptor and then its type and its length, with no memory barrier between the reads. **Upstream** has the same text. No test proved that the later reads always give the new values on ARM64. A length that is not from 14 to 1518 bytes makes the driver drop the frame and count it in `RxErrors` (`AqRxAccept` in `src/miniport/receive.c`) |
+| The order of the RX descriptor reads on ARM64 | `hw_atl_b0_hw_ring_rx_receive` reads the status of a descriptor and then its type and its length, with no memory barrier between the reads. **Upstream** has the same text. No test proved that the later reads always give the new values on ARM64. A frame that is shorter than 14 bytes or longer than the frame size setting makes the driver drop the frame and count it in `RxErrors` (`AqRxAdd` in `src/miniport/receive.c`) |
+| The interrupt message that Windows gives for a vector of the chip | The driver handles the message n as the vector n (`AqMessageIsr`, `AqDpc` in `src/miniport/interrupt.c`). No page of Microsoft that was read says how the message numbers relate to the MSI-X table of the adapter. If they differ, a receive queue other than 0 can stop. With `*RSS` = 0 the driver uses one vector |
+| The hash value of the chip against the hash of Microsoft's RSS definition | The driver gives the key of Windows to the chip as bytes in the order of **Upstream** (`rss.c`). No source proves that `rss_hash` is then the value that Windows calculates. Until a test on hardware compares the two, the driver does not give the value to Windows |
+| The frame types for which the chip calculates the RSS hash | On **Atlantic 1**, **Upstream** writes one control value (`hw_atl_b0_hw_init_rx_rss_ctrl1`) and proves only that the types 4 and 5 of a descriptor are a hash with the ports. The driver tells Windows "TCP on IPv4" and "TCP on IPv6", and it cannot switch one type off when Windows does not name it. On **Atlantic 2** the driver writes the type register, and only the names of the bits in **Upstream** tell their function |
+| The descriptor that has the checksum result of a frame in more than one buffer | No source says it, so the driver reports no checksum result for such a frame |
+| Large send and checksum on the chip with the headers that the driver makes | The header changes come from the Linux and Microsoft sources, not from a test. The first test must send large frames on IPv4 and IPv6 and capture them on the other machine |
+| IP options and IPv6 extension headers with the offloads of the chip | The driver tells Windows that it cannot do these. Microsoft's page for large send version 2 lists them as necessary for that offload |
 | A call of `NdisMPauseComplete` before `MiniportPause` returns | A different processor can complete the pause between the last count of `AqPause` and its `return NDIS_STATUS_PENDING` (`src/miniport/adapter.c`). Microsoft's page for `NdisMPauseComplete` does not say if this is permitted |
 | The firmware version of a real adapter | It selects the firmware 1.x or the 2.x interface; the first test runs only one of them |
 | If the port of the ARM64 test machine carries PCIe | The adapter is a PCIe device behind Thunderbolt or USB4 |

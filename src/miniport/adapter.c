@@ -5,7 +5,8 @@
  *
  * The order of the Hardware layer calls comes from Upstream:
  *   AqHwPrepare   aq_nic.c:292 aq_nic_hw_prepare, aq_nic.c:315 aq_nic_ndev_register
- *   AqCfgStart    aq_nic.c:103 aq_nic_cfg_start
+ *   AqCfgStart    aq_nic.c:103 aq_nic_cfg_start,
+ *                 aq_nic.c:66 aq_nic_cfg_update_num_vecs
  *   AqNicUp       aq_nic.c:421 aq_nic_init, aq_vec.c:180 aq_vec_init,
  *                 aq_nic.c:495 aq_nic_start, aq_vec.c:226 aq_vec_start
  *   AqNicDown     aq_nic.c:1427 aq_nic_stop, aq_vec.c:251 aq_vec_stop,
@@ -71,8 +72,8 @@ static VOID AqWorkFree(AQ_WORK *Work)
  *     Windows did not return,
  *   1 for each call of NdisMIndicateReceiveNetBufferLists that did not
  *     return.
- * Busy becomes larger only under TxLock or RxLock while Paused is not
- * set. So after AqPause it becomes 0 exactly one time, and the code that
+ * Busy becomes larger only under TxLock or the lock of a receive queue
+ * while Paused is not set. So after AqPause it becomes 0 exactly one time, and the code that
  * makes it 0 completes the pause.
  *
  * This function takes Count away. The caller must not touch the adapter
@@ -138,8 +139,8 @@ VOID AqFreeBuffers(PAQ_ADAPTER Adapter, AQ_MEMORY *Chunks, ULONG ChunkCount)
 }
 
 NDIS_STATUS AqAllocRing(PAQ_ADAPTER Adapter, struct aq_ring_s *Ring,
-			AQ_MEMORY *DescMemory, ULONG Count, ULONG DescSize,
-			enum atl_ring_type Type)
+			AQ_MEMORY *DescMemory, ULONG Index, ULONG Count,
+			ULONG DescSize, enum atl_ring_type Type)
 {
 	NDIS_STATUS status;
 	UINT bytes = Count * sizeof(struct aq_ring_buff_s);
@@ -156,7 +157,7 @@ NDIS_STATUS AqAllocRing(PAQ_ADAPTER Adapter, struct aq_ring_s *Ring,
 
 	Ring->dx_ring = DescMemory->Va;
 	Ring->dx_ring_pa = (dma_addr_t)DescMemory->Pa.QuadPart;
-	Ring->idx = 0U;
+	Ring->idx = Index;
 	Ring->size = Count;
 	Ring->dx_size = DescSize;
 	Ring->frame_max = (u16)AQ_BUFFER_SIZE;
@@ -181,7 +182,7 @@ static NDIS_STATUS AqTxAllocate(PAQ_ADAPTER Adapter)
 	ULONG i;
 
 	status = AqAllocRing(Adapter, &Adapter->TxRing, &Adapter->TxDescMemory,
-			     AQ_TX_DESC_COUNT,
+			     0, AQ_TX_DESC_COUNT,
 			     Adapter->Cfg.aq_hw_caps->txd_size, ATL_RING_TX);
 	if (status != NDIS_STATUS_SUCCESS)
 		return status;
@@ -355,13 +356,45 @@ static NDIS_STATUS AqErrToStatus(int Err)
 }
 
 /*
- * The values of step 1 of the plan: one interrupt vector, and no RSS,
- * LRO, PTP, offload, VLAN stripping, flow control or wake-on-LAN.
+ * The number of receive queues, which is the number of interrupt
+ * vectors of the chip that the driver uses. The rules are those of
+ * aq_nic_cfg_update_num_vecs, with these differences: the keywords
+ * *RSS and *NumRSSQueues are limits, and the driver keeps no interrupt
+ * message for the link state or for PTP (it reads the link state one
+ * time in each second).
+ */
+static ULONG AqQueueCount(PAQ_ADAPTER Adapter, const struct aq_hw_caps_s *Caps)
+{
+	ULONG count = min_t(ULONG, Caps->vecs, AQ_MAX_QUEUES);
+	ULONG processors = NdisGroupActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+
+	if (!Adapter->RssKeyword ||
+	    Adapter->InterruptType != NDIS_CONNECT_MESSAGE_BASED)
+		return 1U;
+
+	count = min_t(ULONG, count, Adapter->RssQueuesKeyword);
+	count = min_t(ULONG, count, processors);
+	count = min_t(ULONG, count, Adapter->MessageCount);
+	if (!count)
+		return 1U;
+
+	/* A power of 2, as the table of the chip needs it. */
+	while (count & (count - 1U))
+		count &= count - 1U;
+	return count;
+}
+
+/*
+ * The values of the plan up to step 3: no LRO, PTP, VLAN stripping,
+ * flow control or wake-on-LAN. The interrupt is registered: the number
+ * of interrupt messages decides the number of receive queues.
  */
 static VOID AqCfgStart(PAQ_ADAPTER Adapter, const struct aq_hw_caps_s *Caps)
 {
 	struct aq_nic_cfg_s *cfg = &Adapter->Cfg;
 	ULONG i;
+
+	Adapter->RxQueues = AqQueueCount(Adapter, Caps);
 
 	cfg->aq_hw_caps = Caps;
 	cfg->tcs = AQ_CFG_TCS_DEF;
@@ -369,21 +402,21 @@ static VOID AqCfgStart(PAQ_ADAPTER Adapter, const struct aq_hw_caps_s *Caps)
 	cfg->itr = AQ_CFG_INTERRUPT_MODERATION_AUTO;
 	cfg->tx_itr = 0;
 	cfg->rx_itr = 0;
-	cfg->is_rss = false;
-	cfg->num_rss_queues = 1U;
+	cfg->is_rss = Adapter->RxQueues > 1U;
+	cfg->num_rss_queues = Adapter->RxQueues;
 	cfg->fc.req = AQ_NIC_FC_OFF;
 	cfg->wol = 0U;
-	cfg->mtu = AQ_CFG_MTU_DEF;
+	cfg->mtu = Adapter->MaxFrame;
 	cfg->link_speed_msk = AQ_CFG_SPEED_MSK & (u32)Caps->link_speed_msk;
 	cfg->is_autoneg = AQ_CFG_IS_AUTONEG_DEF;
 	cfg->is_lro = false;
 	cfg->is_ptp = false;
 	cfg->rxds = AQ_RX_DESC_COUNT;
 	cfg->txds = AQ_TX_DESC_COUNT;
-	cfg->vecs = 1U;
-	cfg->tc_mode = AQ_TC_MODE_8TCS;
+	cfg->vecs = Adapter->RxQueues;
+	cfg->tc_mode = (cfg->vecs <= 4U) ? AQ_TC_MODE_8TCS : AQ_TC_MODE_4TCS;
 	cfg->link_irq_vec = 0U;
-	cfg->irq_type = AQ_HW_IRQ_INTX;
+	cfg->irq_type = AqIrqType(Adapter);
 	cfg->features = 0U;
 	cfg->is_vlan_rx_strip = 0U;
 	cfg->is_vlan_tx_insert = 0U;
@@ -392,8 +425,12 @@ static VOID AqCfgStart(PAQ_ADAPTER Adapter, const struct aq_hw_caps_s *Caps)
 	for (i = 0; i < sizeof(cfg->prio_tc_map); i++)
 		cfg->prio_tc_map[i] = (u8)(cfg->tcs * i / 8U);
 
-	Adapter->RingParam.vec_idx = 0U;
-	Adapter->RingParam.cpu = 0U;
+	/* The one send ring uses the vector 0. */
+	Adapter->TxRingParam.vec_idx = 0U;
+	Adapter->TxRingParam.cpu = 0U;
+
+	AqRssStart(Adapter);
+	AqOffloadToCfg(Adapter);
 }
 
 /* Soft reset, firmware interface, and the MAC address. PASSIVE_LEVEL. */
@@ -463,13 +500,47 @@ VOID AqApplyFilters(PAQ_ADAPTER Adapter)
 	Adapter->HwOps->hw_packet_filter_set(&Adapter->Hw, flags);
 }
 
+/*
+ * Take the send lock and the lock of each receive queue. The send path
+ * and the receive path take one lock at a time, so this order makes no
+ * deadlock.
+ */
+VOID AqLockAll(PAQ_ADAPTER Adapter)
+{
+	ULONG i;
+
+	NdisAcquireSpinLock(&Adapter->TxLock);
+	for (i = 0; i < Adapter->RxQueues; i++)
+		NdisDprAcquireSpinLock(&Adapter->Rx[i].Lock);
+}
+
+VOID AqUnlockAll(PAQ_ADAPTER Adapter)
+{
+	ULONG i;
+
+	for (i = Adapter->RxQueues; i--;)
+		NdisDprReleaseSpinLock(&Adapter->Rx[i].Lock);
+	NdisReleaseSpinLock(&Adapter->TxLock);
+}
+
 static VOID AqSetHwUp(PAQ_ADAPTER Adapter, BOOLEAN Up)
 {
-	NdisAcquireSpinLock(&Adapter->RxLock);
-	NdisDprAcquireSpinLock(&Adapter->TxLock);
+	AqLockAll(Adapter);
 	Adapter->HwUp = Up;
-	NdisDprReleaseSpinLock(&Adapter->TxLock);
-	NdisReleaseSpinLock(&Adapter->RxLock);
+	AqUnlockAll(Adapter);
+}
+
+/* aq_vec_stop and hw_stop of aq_nic_stop. HwMutex is held. */
+static VOID AqChipStop(PAQ_ADAPTER Adapter)
+{
+	const struct aq_hw_ops *ops = Adapter->HwOps;
+	struct aq_hw_s *hw = &Adapter->Hw;
+	ULONG i;
+
+	ops->hw_ring_tx_stop(hw, &Adapter->TxRing);
+	for (i = 0; i < Adapter->RxQueues; i++)
+		ops->hw_ring_rx_stop(hw, &Adapter->Rx[i].Ring);
+	ops->hw_stop(hw);
 }
 
 /* Reset the chip and start the data path. PASSIVE_LEVEL, HwMutex held. */
@@ -478,6 +549,7 @@ NDIS_STATUS AqNicUp(PAQ_ADAPTER Adapter)
 	const struct aq_hw_ops *ops = Adapter->HwOps;
 	struct aq_hw_s *hw = &Adapter->Hw;
 	u32 flags = AqPacketFilterToIff(Adapter->PacketFilter);
+	ULONG i;
 	int err;
 
 	if (Adapter->HwUp)
@@ -503,59 +575,77 @@ NDIS_STATUS AqNicUp(PAQ_ADAPTER Adapter)
 	if (err < 0)
 		goto err_exit;
 
+	/* hw_init of Atlantic 2 sets all hash types. */
+	AqRssHashTypes(Adapter);
+
 	/* aq_vec_init, with aq_ring.c:230 aq_ring_init */
 	Adapter->TxRing.hw_head = 0U;
 	Adapter->TxRing.sw_head = 0U;
 	Adapter->TxRing.sw_tail = 0U;
-	err = ops->hw_ring_tx_init(hw, &Adapter->TxRing, &Adapter->RingParam);
+	err = ops->hw_ring_tx_init(hw, &Adapter->TxRing, &Adapter->TxRingParam);
 	if (err < 0)
 		goto err_exit;
 
-	AqRxRingReset(Adapter);
-	err = ops->hw_ring_rx_init(hw, &Adapter->RxRing, &Adapter->RingParam);
-	if (err < 0)
-		goto err_exit;
+	for (i = 0; i < Adapter->RxQueues; i++) {
+		AQ_RX_QUEUE *queue = &Adapter->Rx[i];
 
-	NdisAcquireSpinLock(&Adapter->RxLock);
-	err = AqRxFill(Adapter);
-	NdisReleaseSpinLock(&Adapter->RxLock);
-	if (err < 0)
-		goto err_exit;
+		AqRxRingReset(queue);
+		err = ops->hw_ring_rx_init(hw, &queue->Ring, &queue->RingParam);
+		if (err < 0)
+			goto err_exit;
+
+		NdisAcquireSpinLock(&queue->Lock);
+		err = AqRxFill(queue);
+		NdisReleaseSpinLock(&queue->Lock);
+		if (err < 0)
+			goto err_exit;
+	}
 
 	/* aq_nic_start */
 	Adapter->Cfg.is_mc_list_enabled = (flags & AQ_IFF_MULTICAST) ? 1U : 0U;
 	err = ops->hw_multicast_list_set(hw, Adapter->McList, Adapter->McCount);
 	if (err < 0)
-		goto err_exit;
+		goto err_stop;
 
 	err = ops->hw_packet_filter_set(hw, flags);
 	if (err < 0)
-		goto err_exit;
+		goto err_stop;
 
 	/* aq_vec_start */
 	err = ops->hw_ring_tx_start(hw, &Adapter->TxRing);
 	if (err < 0)
-		goto err_exit;
+		goto err_stop;
 
-	err = ops->hw_ring_rx_start(hw, &Adapter->RxRing);
-	if (err < 0)
-		goto err_exit;
+	for (i = 0; i < Adapter->RxQueues; i++) {
+		err = ops->hw_ring_rx_start(hw, &Adapter->Rx[i].Ring);
+		if (err < 0)
+			goto err_stop;
+	}
 
 	err = ops->hw_start(hw);
 	if (err < 0)
-		goto err_exit;
+		goto err_stop;
 
 	err = ops->hw_interrupt_moderation_set(hw);
 	if (err)
-		goto err_exit;
+		goto err_stop;
 
 	AqSetHwUp(Adapter, TRUE);
 
 	err = AqInterruptOn(Adapter);
-	if (err < 0) {
+	if (err < 0)
 		AqNicDown(Adapter, NDIS_STATUS_FAILURE, FALSE);
-		goto err_exit;
-	}
+	goto err_exit;
+
+err_stop:
+	/*
+	 * aq_main.c:73, aq_ndev_open: aq_nic_stop after a failed
+	 * aq_nic_start. HwUp is FALSE, so AqNicDown does not stop the chip
+	 * later, and a ring that stays on can write to receive buffers
+	 * that the driver released.
+	 */
+	if (!AqIsRemoved(Adapter))
+		AqChipStop(Adapter);
 
 err_exit:
 	return AqErrToStatus(err);
@@ -567,14 +657,14 @@ err_exit:
  */
 VOID AqNicDown(PAQ_ADAPTER Adapter, NDIS_STATUS SendStatus, BOOLEAN LinkDown)
 {
-	const struct aq_hw_ops *ops = Adapter->HwOps;
 	struct aq_hw_s *hw = &Adapter->Hw;
 	BOOLEAN wasUp = Adapter->HwUp;
+	ULONG i;
 
 	/*
 	 * From here the send path and the DPC leave the chip alone. The DPC
-	 * switches the interrupts on only with RxLock and HwUp, so it cannot
-	 * switch them on after AqInterruptOff.
+	 * switches the interrupts on only with the lock of its queue and
+	 * HwUp, so it cannot switch them on after AqInterruptOff.
 	 */
 	AqSetHwUp(Adapter, FALSE);
 
@@ -585,15 +675,12 @@ VOID AqNicDown(PAQ_ADAPTER Adapter, NDIS_STATUS SendStatus, BOOLEAN LinkDown)
 	/* Wait for an interrupt DPC that is in progress. */
 	KeFlushQueuedDpcs();
 
-	if (wasUp && !AqIsRemoved(Adapter)) {
-		/* aq_vec_stop */
-		ops->hw_ring_tx_stop(hw, &Adapter->TxRing);
-		ops->hw_ring_rx_stop(hw, &Adapter->RxRing);
-		ops->hw_stop(hw);
-	}
+	if (wasUp && !AqIsRemoved(Adapter))
+		AqChipStop(Adapter);
 
 	AqTxAbort(Adapter, SendStatus);
-	AqRxRingReset(Adapter);
+	for (i = 0; i < Adapter->RxQueues; i++)
+		AqRxRingReset(&Adapter->Rx[i]);
 	Adapter->LinkMbps = 0U;
 	Adapter->TxStall = 0U;
 
@@ -646,6 +733,7 @@ static NDIS_STATUS AqSetRegistrationAttributes(PAQ_ADAPTER Adapter)
 static NDIS_STATUS AqSetGeneralAttributes(PAQ_ADAPTER Adapter)
 {
 	NDIS_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES gen;
+	NDIS_RECEIVE_SCALE_CAPABILITIES rss;
 	NDIS_PM_CAPABILITIES pm;
 
 	/* No wake-on-LAN in step 1 of the plan. */
@@ -664,14 +752,14 @@ static NDIS_STATUS AqSetGeneralAttributes(PAQ_ADAPTER Adapter)
 
 	gen.MediaType = NdisMedium802_3;
 	gen.PhysicalMediumType = NdisPhysicalMedium802_3;
-	gen.MtuSize = AQ_MTU;
+	gen.MtuSize = AqMtu(Adapter);
 	gen.MaxXmitLinkSpeed = AqMaxLinkSpeed(Adapter);
 	gen.MaxRcvLinkSpeed = AqMaxLinkSpeed(Adapter);
 	gen.XmitLinkSpeed = NDIS_LINK_SPEED_UNKNOWN;
 	gen.RcvLinkSpeed = NDIS_LINK_SPEED_UNKNOWN;
 	gen.MediaConnectState = MediaConnectStateDisconnected;
 	gen.MediaDuplexState = MediaDuplexStateUnknown;
-	gen.LookaheadSize = AQ_MTU;
+	gen.LookaheadSize = AqMtu(Adapter);
 	gen.PowerManagementCapabilitiesEx = &pm;
 	gen.MacOptions = NDIS_MAC_OPTION_COPY_LOOKAHEAD_DATA |
 			 NDIS_MAC_OPTION_TRANSFERS_NOT_PEND |
@@ -720,6 +808,12 @@ static NDIS_STATUS AqSetGeneralAttributes(PAQ_ADAPTER Adapter)
 	gen.SupportedOidList = AqSupportedOids;
 	gen.SupportedOidListLength = AqSupportedOidsLength;
 
+	/* The OID of RSS is the last one of the list. */
+	if (AqRssCapabilities(Adapter, &rss))
+		gen.RecvScaleCapabilities = &rss;
+	else
+		gen.SupportedOidListLength -= sizeof(NDIS_OID);
+
 	return NdisMSetMiniportAttributes(
 		Adapter->MiniportHandle,
 		(PNDIS_MINIPORT_ADAPTER_ATTRIBUTES)&gen);
@@ -728,6 +822,8 @@ static NDIS_STATUS AqSetGeneralAttributes(PAQ_ADAPTER Adapter)
 /* Free all that AqInitializeEx made. Each step tolerates "not made". */
 static VOID AqAdapterFree(PAQ_ADAPTER Adapter)
 {
+	ULONG i;
+
 	if (Adapter->ServiceTimer) {
 		NdisCancelTimerObject(Adapter->ServiceTimer);
 		/* Wait for a timer function that is in progress. */
@@ -770,7 +866,8 @@ static VOID AqAdapterFree(PAQ_ADAPTER Adapter)
 	}
 
 	NdisFreeSpinLock(&Adapter->TxLock);
-	NdisFreeSpinLock(&Adapter->RxLock);
+	for (i = 0; i < AQ_MAX_QUEUES; i++)
+		NdisFreeSpinLock(&Adapter->Rx[i].Lock);
 	NdisFreeMemory(Adapter, 0, 0);
 }
 
@@ -785,6 +882,7 @@ NDIS_STATUS AqInitializeEx(NDIS_HANDLE NdisMiniportHandle,
 	LARGE_INTEGER due;
 	PAQ_ADAPTER adapter;
 	NDIS_STATUS status;
+	ULONG i;
 
 	UNREFERENCED_PARAMETER(MiniportDriverContext);
 
@@ -799,14 +897,18 @@ NDIS_STATUS AqInitializeEx(NDIS_HANDLE NdisMiniportHandle,
 	adapter->MiniportHandle = NdisMiniportHandle;
 	adapter->Paused = TRUE;
 	adapter->PowerState = NdisDeviceStateD0;
-	adapter->Lookahead = AQ_MTU;
 	NdisAllocateSpinLock(&adapter->TxLock);
-	NdisAllocateSpinLock(&adapter->RxLock);
+	for (i = 0; i < AQ_MAX_QUEUES; i++) {
+		adapter->Rx[i].Adapter = adapter;
+		NdisAllocateSpinLock(&adapter->Rx[i].Lock);
+	}
 	KeInitializeMutex(&adapter->HwMutex, 0);
 
 	status = AqSetRegistrationAttributes(adapter);
 	if (status != NDIS_STATUS_SUCCESS)
 		goto fail;
+
+	AqReadSettings(adapter);
 
 	status = AqReadPciIds(adapter);
 	if (status != NDIS_STATUS_SUCCESS)
@@ -822,6 +924,15 @@ NDIS_STATUS AqInitializeEx(NDIS_HANDLE NdisMiniportHandle,
 
 	status = AqMapRegisters(adapter,
 				MiniportInitParameters->AllocatedResources);
+	if (status != NDIS_STATUS_SUCCESS)
+		goto fail;
+
+	/*
+	 * The interrupt comes before the other resources: the number of
+	 * interrupt messages decides the number of receive queues. The
+	 * interrupt functions do nothing while IrqActive is not set.
+	 */
+	status = AqInterruptRegister(adapter);
 	if (status != NDIS_STATUS_SUCCESS)
 		goto fail;
 
@@ -874,17 +985,15 @@ NDIS_STATUS AqInitializeEx(NDIS_HANDLE NdisMiniportHandle,
 	if (status != NDIS_STATUS_SUCCESS)
 		goto fail;
 
-	/* The chip needs the interrupt type before hw_init. */
-	status = AqInterruptRegister(adapter);
+	status = AqSetOffloadAttributes(adapter);
 	if (status != NDIS_STATUS_SUCCESS)
 		goto fail;
 
-	adapter->Cfg.irq_type = AqIrqType(adapter);
-
 	/* The facts that the first test on hardware must record. */
-	pr_info("atlantic: device %04x:%04x revision %02x, firmware %x, interrupt type %u\n",
+	pr_info("atlantic: device %04x:%04x revision %02x, firmware %x, interrupt type %u, %lu interrupt messages, %lu receive queues\n",
 		adapter->VendorId, adapter->DeviceId, adapter->RevisionId,
-		adapter->Hw.fw_ver_actual, adapter->Cfg.irq_type);
+		adapter->Hw.fw_ver_actual, adapter->Cfg.irq_type,
+		adapter->MessageCount, adapter->RxQueues);
 
 	KeWaitForSingleObject(&adapter->HwMutex, Executive, KernelMode, FALSE,
 			      NULL);
@@ -942,11 +1051,9 @@ NDIS_STATUS AqPause(NDIS_HANDLE MiniportAdapterContext,
 	UNREFERENCED_PARAMETER(PauseParameters);
 
 	/* With Paused set, Busy can only become smaller. */
-	NdisAcquireSpinLock(&adapter->RxLock);
-	NdisDprAcquireSpinLock(&adapter->TxLock);
+	AqLockAll(adapter);
 	adapter->Paused = TRUE;
-	NdisDprReleaseSpinLock(&adapter->TxLock);
-	NdisReleaseSpinLock(&adapter->RxLock);
+	AqUnlockAll(adapter);
 
 	AqTxAbort(adapter, NDIS_STATUS_PAUSED);
 
@@ -972,17 +1079,15 @@ NDIS_STATUS AqRestart(NDIS_HANDLE MiniportAdapterContext,
 	/* The 1 of an adapter that is not paused: see AqBusyRelease. */
 	InterlockedIncrement(&adapter->Busy);
 
-	NdisAcquireSpinLock(&adapter->RxLock);
-	NdisDprAcquireSpinLock(&adapter->TxLock);
+	AqLockAll(adapter);
 	adapter->Paused = FALSE;
-	NdisDprReleaseSpinLock(&adapter->TxLock);
-	NdisReleaseSpinLock(&adapter->RxLock);
+	AqUnlockAll(adapter);
 
 	return NDIS_STATUS_SUCCESS;
 }
 
 /*
- * Stop the interrupts and the two DMA rings, so that the chip does not
+ * Stop the interrupts and the DMA rings, so that the chip does not
  * write to memory after the shutdown. Only register reads and writes:
  * this function can run at a high IRQL.
  */
@@ -990,13 +1095,15 @@ VOID AqShutdownEx(NDIS_HANDLE MiniportAdapterContext,
 		  NDIS_SHUTDOWN_ACTION ShutdownAction)
 {
 	PAQ_ADAPTER adapter = MiniportAdapterContext;
+	ULONG i;
 
 	UNREFERENCED_PARAMETER(ShutdownAction);
 
 	if (adapter->HwUp && !AqIsRemoved(adapter)) {
 		adapter->HwOps->hw_irq_disable(&adapter->Hw, AQ_CFG_IRQ_MASK);
-		(void)adapter->HwOps->hw_ring_rx_stop(&adapter->Hw,
-						      &adapter->RxRing);
+		for (i = 0; i < adapter->RxQueues; i++)
+			(void)adapter->HwOps->hw_ring_rx_stop(
+				&adapter->Hw, &adapter->Rx[i].Ring);
 		(void)adapter->HwOps->hw_ring_tx_stop(&adapter->Hw,
 						      &adapter->TxRing);
 	}

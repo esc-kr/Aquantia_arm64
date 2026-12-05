@@ -45,7 +45,7 @@ BusType             = 5
 ; NET_IF_ACCESS_BROADCAST
 *AccessType         = 2
 *HardwareLoopback   = 0
-AddReg              = Atlantic.Reg
+AddReg              = Atlantic.Reg, Atlantic.Keywords.Reg
 CopyFiles           = Atlantic.CopyFiles
 
 [Atlantic.ndi.NT.Services]
@@ -55,17 +55,96 @@ AddService = atlantic, 2, Atlantic.Service
 [Atlantic.ndi.NT.HW]
 AddReg = Atlantic.Msi.Reg
 
-; One message interrupt. Step 1 of the plan uses one vector of the chip.
+; Up to 8 message interrupts: one for each receive queue (RSS). Windows
+; can give fewer messages, and the driver then uses fewer queues.
 [Atlantic.Msi.Reg]
 HKR, "Interrupt Management", , 0x00000010
 HKR, "Interrupt Management\MessageSignaledInterruptProperties", , 0x00000010
 HKR, "Interrupt Management\MessageSignaledInterruptProperties", MSISupported, 0x00010001, 1
-HKR, "Interrupt Management\MessageSignaledInterruptProperties", MessageNumberLimit, 0x00010001, 1
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", MessageNumberLimit, 0x00010001, 8
 
 [Atlantic.Reg]
 HKR, Ndi,            Service,    0, "atlantic"
 HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
 HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+; The standardized keywords of Microsoft. offload.c reads them, and the
+; default values there are the default values here.
+[Atlantic.Keywords.Reg]
+HKR, Ndi\params\*JumboPacket, ParamDesc, 0, %JumboPacket%
+HKR, Ndi\params\*JumboPacket, Type,      0, "int"
+HKR, Ndi\params\*JumboPacket, Default,   0, "1514"
+HKR, Ndi\params\*JumboPacket, Optional,  0, "0"
+HKR, Ndi\params\*JumboPacket, Min,       0, "1514"
+HKR, Ndi\params\*JumboPacket, Max,       0, "9014"
+HKR, Ndi\params\*JumboPacket, Step,      0, "1"
+HKR, Ndi\params\*JumboPacket, Base,      0, "10"
+HKR, Ndi\params\*IPChecksumOffloadIPv4, ParamDesc, 0, %IPChecksumOffloadIPv4%
+HKR, Ndi\params\*IPChecksumOffloadIPv4, Type,      0, "enum"
+HKR, Ndi\params\*IPChecksumOffloadIPv4, Default,   0, "3"
+HKR, Ndi\params\*IPChecksumOffloadIPv4, Optional,  0, "0"
+HKR, Ndi\params\*IPChecksumOffloadIPv4\enum, "0", 0, %Disabled%
+HKR, Ndi\params\*IPChecksumOffloadIPv4\enum, "1", 0, %TxEnabled%
+HKR, Ndi\params\*IPChecksumOffloadIPv4\enum, "2", 0, %RxEnabled%
+HKR, Ndi\params\*IPChecksumOffloadIPv4\enum, "3", 0, %RxTxEnabled%
+HKR, Ndi\params\*TCPChecksumOffloadIPv4, ParamDesc, 0, %TCPChecksumOffloadIPv4%
+HKR, Ndi\params\*TCPChecksumOffloadIPv4, Type,      0, "enum"
+HKR, Ndi\params\*TCPChecksumOffloadIPv4, Default,   0, "3"
+HKR, Ndi\params\*TCPChecksumOffloadIPv4, Optional,  0, "0"
+HKR, Ndi\params\*TCPChecksumOffloadIPv4\enum, "0", 0, %Disabled%
+HKR, Ndi\params\*TCPChecksumOffloadIPv4\enum, "1", 0, %TxEnabled%
+HKR, Ndi\params\*TCPChecksumOffloadIPv4\enum, "2", 0, %RxEnabled%
+HKR, Ndi\params\*TCPChecksumOffloadIPv4\enum, "3", 0, %RxTxEnabled%
+HKR, Ndi\params\*UDPChecksumOffloadIPv4, ParamDesc, 0, %UDPChecksumOffloadIPv4%
+HKR, Ndi\params\*UDPChecksumOffloadIPv4, Type,      0, "enum"
+HKR, Ndi\params\*UDPChecksumOffloadIPv4, Default,   0, "3"
+HKR, Ndi\params\*UDPChecksumOffloadIPv4, Optional,  0, "0"
+HKR, Ndi\params\*UDPChecksumOffloadIPv4\enum, "0", 0, %Disabled%
+HKR, Ndi\params\*UDPChecksumOffloadIPv4\enum, "1", 0, %TxEnabled%
+HKR, Ndi\params\*UDPChecksumOffloadIPv4\enum, "2", 0, %RxEnabled%
+HKR, Ndi\params\*UDPChecksumOffloadIPv4\enum, "3", 0, %RxTxEnabled%
+HKR, Ndi\params\*TCPChecksumOffloadIPv6, ParamDesc, 0, %TCPChecksumOffloadIPv6%
+HKR, Ndi\params\*TCPChecksumOffloadIPv6, Type,      0, "enum"
+HKR, Ndi\params\*TCPChecksumOffloadIPv6, Default,   0, "3"
+HKR, Ndi\params\*TCPChecksumOffloadIPv6, Optional,  0, "0"
+HKR, Ndi\params\*TCPChecksumOffloadIPv6\enum, "0", 0, %Disabled%
+HKR, Ndi\params\*TCPChecksumOffloadIPv6\enum, "1", 0, %TxEnabled%
+HKR, Ndi\params\*TCPChecksumOffloadIPv6\enum, "2", 0, %RxEnabled%
+HKR, Ndi\params\*TCPChecksumOffloadIPv6\enum, "3", 0, %RxTxEnabled%
+HKR, Ndi\params\*UDPChecksumOffloadIPv6, ParamDesc, 0, %UDPChecksumOffloadIPv6%
+HKR, Ndi\params\*UDPChecksumOffloadIPv6, Type,      0, "enum"
+HKR, Ndi\params\*UDPChecksumOffloadIPv6, Default,   0, "3"
+HKR, Ndi\params\*UDPChecksumOffloadIPv6, Optional,  0, "0"
+HKR, Ndi\params\*UDPChecksumOffloadIPv6\enum, "0", 0, %Disabled%
+HKR, Ndi\params\*UDPChecksumOffloadIPv6\enum, "1", 0, %TxEnabled%
+HKR, Ndi\params\*UDPChecksumOffloadIPv6\enum, "2", 0, %RxEnabled%
+HKR, Ndi\params\*UDPChecksumOffloadIPv6\enum, "3", 0, %RxTxEnabled%
+HKR, Ndi\params\*LsoV2IPv4, ParamDesc, 0, %LsoV2IPv4%
+HKR, Ndi\params\*LsoV2IPv4, Type,      0, "enum"
+HKR, Ndi\params\*LsoV2IPv4, Default,   0, "1"
+HKR, Ndi\params\*LsoV2IPv4, Optional,  0, "0"
+HKR, Ndi\params\*LsoV2IPv4\enum, "0", 0, %Disabled%
+HKR, Ndi\params\*LsoV2IPv4\enum, "1", 0, %Enabled%
+HKR, Ndi\params\*LsoV2IPv6, ParamDesc, 0, %LsoV2IPv6%
+HKR, Ndi\params\*LsoV2IPv6, Type,      0, "enum"
+HKR, Ndi\params\*LsoV2IPv6, Default,   0, "1"
+HKR, Ndi\params\*LsoV2IPv6, Optional,  0, "0"
+HKR, Ndi\params\*LsoV2IPv6\enum, "0", 0, %Disabled%
+HKR, Ndi\params\*LsoV2IPv6\enum, "1", 0, %Enabled%
+HKR, Ndi\params\*RSS, ParamDesc, 0, %RSS%
+HKR, Ndi\params\*RSS, Type,      0, "enum"
+HKR, Ndi\params\*RSS, Default,   0, "1"
+HKR, Ndi\params\*RSS, Optional,  0, "0"
+HKR, Ndi\params\*RSS\enum, "0", 0, %Disabled%
+HKR, Ndi\params\*RSS\enum, "1", 0, %Enabled%
+HKR, Ndi\params\*NumRSSQueues, ParamDesc, 0, %NumRSSQueues%
+HKR, Ndi\params\*NumRSSQueues, Type,      0, "int"
+HKR, Ndi\params\*NumRSSQueues, Default,   0, "8"
+HKR, Ndi\params\*NumRSSQueues, Optional,  0, "0"
+HKR, Ndi\params\*NumRSSQueues, Min,       0, "1"
+HKR, Ndi\params\*NumRSSQueues, Max,       0, "8"
+HKR, Ndi\params\*NumRSSQueues, Step,      0, "1"
+HKR, Ndi\params\*NumRSSQueues, Base,      0, "10"
 
 [Atlantic.Service]
 DisplayName    = %ServiceName%
@@ -95,3 +174,18 @@ ManufacturerName = "Aquantia_arm64 project"
 DiskName         = "AQtion atlantic port install disk"
 ServiceName      = "AQtion network adapter (atlantic port)"
 Aqc100.Name      = "AQtion AQC100 network adapter (atlantic port, not tested)"
+JumboPacket             = "Jumbo Packet"
+IPChecksumOffloadIPv4   = "IPv4 Checksum Offload"
+TCPChecksumOffloadIPv4  = "TCP Checksum Offload (IPv4)"
+UDPChecksumOffloadIPv4  = "UDP Checksum Offload (IPv4)"
+TCPChecksumOffloadIPv6  = "TCP Checksum Offload (IPv6)"
+UDPChecksumOffloadIPv6  = "UDP Checksum Offload (IPv6)"
+LsoV2IPv4               = "Large Send Offload Version 2 (IPv4)"
+LsoV2IPv6               = "Large Send Offload Version 2 (IPv6)"
+RSS                     = "Receive Side Scaling"
+NumRSSQueues            = "Maximum Number of RSS Queues"
+Disabled                = "Disabled"
+Enabled                 = "Enabled"
+TxEnabled               = "Tx Enabled"
+RxEnabled               = "Rx Enabled"
+RxTxEnabled             = "Rx & Tx Enabled"

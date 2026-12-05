@@ -67,6 +67,8 @@
     <ClCompile Include="miniport\receive.c" />
     <ClCompile Include="miniport\interrupt.c" />
     <ClCompile Include="miniport\link.c" />
+    <ClCompile Include="miniport\offload.c" />
+    <ClCompile Include="miniport\rss.c" />
     <ClCompile Include="hw\aq_hw_utils.c" />
     <ClCompile Include="hw\aq_pci_func.c" />
     <ClCompile Include="hw\hw_atl_utils.c" />

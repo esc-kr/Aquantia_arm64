@@ -96,6 +96,27 @@ Expected: `Status` is `Up` and `LinkSpeed` is the speed of the link partner. The
 2. `iperf3` in the two directions, 60 seconds each.
 3. `Get-NetAdapterStatistics` before and after: the packet and byte counts must grow. They come from the firmware and change one time in each second.
 
+### Offloads, jumbo frames and RSS
+
+Step 3 of the plan added these, and they are on after the install. If traffic does not move in the test above, switch them off, and test again. `NAME` is the name that `Get-NetAdapter` shows.
+
+```
+Set-NetAdapterAdvancedProperty -Name NAME -RegistryKeyword '*RSS' -RegistryValue 0
+Disable-NetAdapterLso -Name NAME
+Disable-NetAdapterChecksumOffload -Name NAME
+```
+
+Then switch them on one at a time, and do the traffic test after each one:
+
+| Function | Switch on | Test |
+|---|---|---|
+| Checksum offload | `Enable-NetAdapterChecksumOffload -Name NAME` | `iperf3` with TCP and with UDP (`-u`), on IPv4 and on IPv6, in the two directions. Capture on the link partner: the checksums of the frames from the test machine must be correct |
+| Large send | `Enable-NetAdapterLso -Name NAME` | `iperf3` with TCP from the test machine, on IPv4 and on IPv6. Capture on the link partner: each frame must have the correct lengths and checksums, and no frame must be longer than the MTU |
+| Jumbo frames | `Set-NetAdapterAdvancedProperty -Name NAME -RegistryKeyword '*JumboPacket' -RegistryValue 9014`, and the same frame size on the link partner | `ping -f -l 8972` in the two directions, then `iperf3` |
+| RSS | `Set-NetAdapterAdvancedProperty -Name NAME -RegistryKeyword '*RSS' -RegistryValue 1` | `Get-NetAdapterRss -Name NAME` shows the queues and the processors. `iperf3 -P 8` to the test machine: more than one processor must have load, and no stream must stop |
+
+The debug output of the driver has one line with the number of interrupt messages and the number of receive queues. Record it.
+
 ## 7. Stop and start
 
 Do each of these while `iperf3` runs, then make sure that traffic moves again:
@@ -132,6 +153,9 @@ Look at these first when a step fails.
 
 | Topic | Where | Why it is not proven |
 |---|---|---|
+| Interrupt message numbers | `AqMessageIsr` in `src/miniport/interrupt.c` | The driver handles the interrupt message n as the vector n of the chip. If Windows numbers the messages differently, a receive queue other than 0 stops. `*RSS` = 0 uses one vector |
+| Headers of a large send frame | `AqTxLsoHeaders` in `src/miniport/send.c` | The driver changes four header fields to the values of Linux ([PLAN.md](PLAN.md), "The headers of a large send frame"). A wrong field gives frames that the link partner drops |
+| RSS hash of the chip | `src/miniport/rss.c` | The driver does not give the hash value to Windows, because no source proves that it is the hash of Microsoft's definition. A test must compare the two before that changes |
 | Interrupt type (line, MSI or MSI-X) | `AqIrqType` in `src/miniport/adapter.c` | The chip needs a different mode for each type, and NDIS reports only "message based". The driver reads the type from the PCI capabilities. A wrong type gives no interrupts: link comes up and no frame moves |
 | Firmware interface | `hw_atl_utils_initfw` in `src/hw/hw_atl_utils.c` | The firmware version selects the 1.x or the 2.x interface. One adapter runs only one of them |
 | **Atlantic 2** | `src/hw/hw_atl2*.c` | A different reset, a different firmware interface, and receive filters that go through the action resolver table of the chip. A test on **Atlantic 1** proves none of them |
@@ -144,7 +168,7 @@ Look at these first when a step fails.
 | Item | Source |
 |---|---|
 | Hardware ID and revision | Step 3 |
-| Firmware version and interrupt type (1 = line, 2 = MSI, 3 = MSI-X) | The start line of the driver in the kernel debugger |
+| Firmware version, interrupt type (1 = line, 2 = MSI, 3 = MSI-X), number of interrupt messages, number of receive queues | The start line of the driver in the kernel debugger |
 | Windows version and build of the test machine | `winver` |
 | The last step that passed | This document |
 | For a failure: the Device Manager code or the stop code with its parameters | Steps 4 to 7 |

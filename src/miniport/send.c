@@ -2,13 +2,16 @@
 /*
  * Miniport layer: the send path.
  *
- * Each frame is copied to a buffer that belongs to its descriptor, so
+ * Each frame is copied to the buffers that belong to its descriptors, so
  * the driver gives a NET_BUFFER_LIST back to Windows when the last frame
  * of the list is in the ring. Frames wait in a queue while the ring is
- * full.
+ * full. A frame that is longer than one buffer uses more than one
+ * descriptor, and a large send frame has a context descriptor before
+ * its data.
  *
- * Upstream: aq_nic.c:907 aq_nic_xmit and aq_ring.c:285 aq_ring_tx_clean
- * do the same work for Linux, with a mapped buffer in place of the copy.
+ * Upstream: aq_nic.c:703 aq_nic_map_skb, aq_nic.c:907 aq_nic_xmit and
+ * aq_ring.c:285 aq_ring_tx_clean do the same work for Linux, with mapped
+ * buffers in place of the copy.
  */
 
 #include "miniport.h"
@@ -16,11 +19,27 @@
 /* The next frame of a queued NET_BUFFER_LIST that is not in the ring. */
 #define AQ_TX_NEXT_NB(Nbl) (NET_BUFFER_LIST_MINIPORT_RESERVED(Nbl)[0])
 
+#define AQ_ETHERTYPE_IPV4 0x0800U
+#define AQ_ETHERTYPE_IPV6 0x86DDU
+#define AQ_IPPROTO_TCP 6U
+
 typedef struct _AQ_NBL_LIST {
 	PNET_BUFFER_LIST Head;
 	PNET_BUFFER_LIST Tail;
 	ULONG Count;
 } AQ_NBL_LIST;
+
+/* What Windows asks for the frames of one NET_BUFFER_LIST. */
+typedef struct _AQ_TX_INFO {
+	NDIS_STATUS Status;	/* not success: do not send the frames */
+	BOOLEAN Lso;
+	BOOLEAN Ipv6;		/* large send: the IP version */
+	ULONG Mss;
+	ULONG TcpOffset;	/* large send: the start of the TCP header */
+	BOOLEAN IpCso;
+	BOOLEAN TcpCso;
+	BOOLEAN UdpCso;
+} AQ_TX_INFO;
 
 static VOID AqListAppend(AQ_NBL_LIST *List, PNET_BUFFER_LIST Nbl)
 {
@@ -33,12 +52,36 @@ static VOID AqListAppend(AQ_NBL_LIST *List, PNET_BUFFER_LIST Nbl)
 	List->Count++;
 }
 
+/*
+ * Microsoft, "Offloading the segmentation of large TCP packets": when a
+ * send of a large send (version 2) frame is complete, the Reserved member
+ * is 0 and the Type member is the version 2 type.
+ */
+static VOID AqTxLsoComplete(PNET_BUFFER_LIST Nbl)
+{
+	NDIS_TCP_LARGE_SEND_OFFLOAD_NET_BUFFER_LIST_INFO lso;
+
+	lso.Value = NET_BUFFER_LIST_INFO(Nbl, TcpLargeSendNetBufferListInfo);
+	if (!lso.Value ||
+	    lso.Transmit.Type != NDIS_TCP_LARGE_SEND_OFFLOAD_V2_TYPE)
+		return;
+
+	lso.LsoV2TransmitComplete.Reserved = 0;
+	lso.LsoV2TransmitComplete.Type = NDIS_TCP_LARGE_SEND_OFFLOAD_V2_TYPE;
+	NET_BUFFER_LIST_INFO(Nbl, TcpLargeSendNetBufferListInfo) = lso.Value;
+}
+
 /* Give the lists back to Windows. No lock is held. */
 static VOID AqTxComplete(PAQ_ADAPTER Adapter, AQ_NBL_LIST *List,
 			 BOOLEAN AtDispatch)
 {
+	PNET_BUFFER_LIST nbl;
+
 	if (!List->Head)
 		return;
+
+	for (nbl = List->Head; nbl; nbl = NET_BUFFER_LIST_NEXT_NBL(nbl))
+		AqTxLsoComplete(nbl);
 
 	NdisMSendNetBufferListsComplete(
 		Adapter->MiniportHandle, List->Head,
@@ -55,42 +98,358 @@ static VOID AqTxReclaim(PAQ_ADAPTER Adapter)
 		ring->sw_head = ring->hw_head;
 }
 
-/* Put one frame into the ring. TxLock is held, and the ring has space. */
-static NDIS_STATUS AqTxFrame(PAQ_ADAPTER Adapter, PNET_BUFFER Nb)
+/* Read what Windows asks for the frames of the list. */
+static VOID AqTxGetInfo(PAQ_ADAPTER Adapter, PNET_BUFFER_LIST Nbl,
+			AQ_TX_INFO *Info)
 {
-	struct aq_ring_s *ring = &Adapter->TxRing;
-	struct aq_ring_buff_s *buff = &ring->buff_ring[ring->sw_tail];
-	PUCHAR dst = Adapter->TxBufferVa[ring->sw_tail];
-	ULONG length = NET_BUFFER_DATA_LENGTH(Nb);
-	PUCHAR src;
+	NDIS_TCP_LARGE_SEND_OFFLOAD_NET_BUFFER_LIST_INFO lso;
+	NDIS_TCP_IP_CHECKSUM_NET_BUFFER_LIST_INFO csum;
 
-	if (length < AQ_ETH_HEADER || length > AQ_MAX_TAGGED_FRAME)
-		return NDIS_STATUS_INVALID_LENGTH;
+	NdisZeroMemory(Info, sizeof(*Info));
+	Info->Status = NDIS_STATUS_SUCCESS;
 
-	/* The result is the data of the frame, or dst with a copy of it. */
-	src = NdisGetDataBuffer(Nb, length, dst, 1, 0);
-	if (!src)
-		return NDIS_STATUS_RESOURCES;
-	if (src != dst)
-		NdisMoveMemory(dst, src, length);
+	lso.Value = NET_BUFFER_LIST_INFO(Nbl, TcpLargeSendNetBufferListInfo);
+	if (lso.Value) {
+		/* The driver offers only version 2 of large send. */
+		if (lso.Transmit.Type != NDIS_TCP_LARGE_SEND_OFFLOAD_V2_TYPE) {
+			Info->Status = NDIS_STATUS_NOT_SUPPORTED;
+			return;
+		}
 
-	if (length < AQ_MIN_FRAME) {
-		NdisZeroMemory(dst + length, AQ_MIN_FRAME - length);
-		length = AQ_MIN_FRAME;
+		Info->Lso = TRUE;
+		Info->Ipv6 = (BOOLEAN)(lso.LsoV2Transmit.IPVersion ==
+				       NDIS_TCP_LARGE_SEND_OFFLOAD_IPv6);
+		Info->Mss = lso.LsoV2Transmit.MSS;
+		Info->TcpOffset = lso.LsoV2Transmit.TcpHeaderOffset;
+
+		/*
+		 * Microsoft, the same page: after large send was switched
+		 * off, the driver drops each frame that asks for it.
+		 */
+		if (!(Info->Ipv6 ? Adapter->Offload.Lso6 : Adapter->Offload.Lso4))
+			Info->Status = NDIS_STATUS_NOT_SUPPORTED;
+		return;
 	}
 
-	buff->flags = 0U;
-	buff->pa = Adapter->TxBufferPa[ring->sw_tail];
-	buff->len = length;
-	buff->is_sop = 1U;
-	buff->is_eop = 1U;
+	csum.Value = NET_BUFFER_LIST_INFO(Nbl, TcpIpChecksumNetBufferListInfo);
+	if (csum.Transmit.IsIPv4) {
+		Info->TcpCso = (BOOLEAN)csum.Transmit.TcpChecksum;
+		Info->UdpCso = (BOOLEAN)csum.Transmit.UdpChecksum;
+		/*
+		 * Upstream asks the chip for the IP header checksum of each
+		 * IPv4 frame for which it asks for the TCP or UDP checksum
+		 * (aq_nic_map_skb, is_ip_cso).
+		 */
+		Info->IpCso = (BOOLEAN)(csum.Transmit.IpHeaderChecksum ||
+					Info->TcpCso || Info->UdpCso);
+	} else if (csum.Transmit.IsIPv6) {
+		Info->TcpCso = (BOOLEAN)csum.Transmit.TcpChecksum;
+		Info->UdpCso = (BOOLEAN)csum.Transmit.UdpChecksum;
+	}
+}
+
+/* The descriptors that a frame of Length bytes uses. */
+static ULONG AqTxNeed(ULONG Length, const AQ_TX_INFO *Info)
+{
+	return (Length + AQ_BUFFER_SIZE - 1U) / AQ_BUFFER_SIZE +
+	       (Info->Lso ? 1U : 0U);
+}
+
+/*
+ * Copy the frame to the buffers of the descriptors that start at Slot.
+ * The result is FALSE when Windows cannot give an address for a part of
+ * the frame.
+ */
+static BOOLEAN AqTxCopy(PAQ_ADAPTER Adapter, PNET_BUFFER Nb, unsigned int Slot,
+			ULONG Length)
+{
+	struct aq_ring_s *ring = &Adapter->TxRing;
+	PMDL mdl = NET_BUFFER_CURRENT_MDL(Nb);
+	ULONG skip = NET_BUFFER_CURRENT_MDL_OFFSET(Nb);
+	PUCHAR dst = Adapter->TxBufferVa[Slot];
+	ULONG room = AQ_BUFFER_SIZE;
+	ULONG left = Length;
+
+	while (left) {
+		PUCHAR src = NULL;
+		ULONG bytes = 0;
+
+		if (!mdl)
+			return FALSE;
+
+		NdisQueryMdl(mdl, &src, &bytes,
+			     NormalPagePriority | MdlMappingNoExecute);
+		if (!src)
+			return FALSE;
+
+		if (skip >= bytes) {
+			skip -= bytes;
+			mdl = NDIS_MDL_LINKAGE(mdl);
+			continue;
+		}
+		src += skip;
+		bytes -= skip;
+		skip = 0;
+		if (bytes > left)
+			bytes = left;
+		left -= bytes;
+
+		while (bytes) {
+			ULONG part = (bytes < room) ? bytes : room;
+
+			NdisMoveMemory(dst, src, part);
+			src += part;
+			dst += part;
+			bytes -= part;
+			room -= part;
+
+			if (!room) {
+				Slot = aq_ring_next_dx(ring, Slot);
+				dst = Adapter->TxBufferVa[Slot];
+				room = AQ_BUFFER_SIZE;
+			}
+		}
+		mdl = NDIS_MDL_LINKAGE(mdl);
+	}
+	return TRUE;
+}
+
+/* The Internet checksum of Length bytes; Length is an even number. */
+static USHORT AqChecksum(const UCHAR *Data, ULONG Length)
+{
+	ULONG sum = 0;
+	ULONG i;
+
+	for (i = 0; i + 1U < Length; i += 2U)
+		sum += ((ULONG)Data[i] << 8) | Data[i + 1U];
+	sum = (sum & 0xFFFFU) + (sum >> 16);
+	sum = (sum & 0xFFFFU) + (sum >> 16);
+	return (USHORT)~sum;
+}
+
+/* Write a valid header checksum to the IPv4 header of Length bytes. */
+static VOID AqIpv4HeaderChecksum(PUCHAR Ip, ULONG Length)
+{
+	USHORT sum;
+
+	Ip[10] = 0;
+	Ip[11] = 0;
+	sum = AqChecksum(Ip, Length);
+	Ip[10] = (UCHAR)(sum >> 8);
+	Ip[11] = (UCHAR)sum;
+}
+
+/*
+ * Upstream asks the chip for the IPv4 header checksum of a frame that
+ * has a valid checksum from the Linux network stack
+ * (net/ipv4/ip_output.c, ip_send_check). Windows gives no checksum. So
+ * the driver writes one: the chip then gets the frame that it gets from
+ * Upstream.
+ */
+static VOID AqTxIpv4Header(PUCHAR Frame, ULONG Length)
+{
+	PUCHAR ip = Frame + AQ_ETH_HEADER;
+	ULONG header;
+
+	if (Length < AQ_ETH_HEADER + 20U)
+		return;
+	if ((((ULONG)Frame[12] << 8) | Frame[13]) != AQ_ETHERTYPE_IPV4)
+		return;
+
+	header = (ip[0] & 0x0FU) * 4U;
+	if ((ip[0] >> 4) != 4U || header < 20U ||
+	    AQ_ETH_HEADER + header > Length || header > 60U)
+		return;
+
+	AqIpv4HeaderChecksum(ip, header);
+}
+
+/*
+ * Make the headers of a large send frame equal to those that the Linux
+ * network stack gives Upstream, because the chip was proven only with
+ * those:
+ *
+ *   Field                  Windows (large send 2)   Linux
+ *   IPv4 total length      0                        the length
+ *   IPv4 header checksum   not set                  valid
+ *   IPv6 payload length    0                        the length
+ *   TCP checksum           sum of the addresses     the same sum, with
+ *                          and the protocol         the TCP length
+ *
+ * Sources: Microsoft, "Offloading the segmentation of large TCP
+ * packets"; Linux include/net/tcp.h __tcp_v4_send_check,
+ * include/net/ip6_checksum.h __tcp_v6_send_check,
+ * net/ipv4/ip_output.c __ip_local_out, net/ipv6/ip6_output.c ip6_xmit.
+ *
+ * Frame is the start of the frame in the first buffer. The result is
+ * the header lengths for the context descriptor.
+ */
+static NDIS_STATUS AqTxLsoHeaders(PUCHAR Frame, ULONG Length,
+				  const AQ_TX_INFO *Info, PULONG L3, PULONG L4)
+{
+	PUCHAR ip = Frame + AQ_ETH_HEADER;
+	ULONG type = ((ULONG)Frame[12] << 8) | Frame[13];
+	ULONG tcp = Info->TcpOffset;
+	ULONG ipLength = Length - AQ_ETH_HEADER;
+	ULONG tcpLength;
+	ULONG l3;
+	ULONG l4;
+	ULONG sum;
+
+	/*
+	 * An IP header has 20 to 60 bytes, so all headers are in Frame. The
+	 * descriptor has 16 bits for the segment size.
+	 */
+	if (!Info->Mss || Info->Mss > 0xFFFFU || Length < AQ_MIN_FRAME ||
+	    tcp < AQ_ETH_HEADER + 20U || tcp > AQ_ETH_HEADER + 60U ||
+	    tcp + 20U > Length)
+		return NDIS_STATUS_INVALID_PACKET;
+
+	l3 = tcp - AQ_ETH_HEADER;
+	l4 = (Frame[tcp + 12U] >> 4) * 4U;
+	if (l4 < 20U || tcp + l4 >= Length)
+		return NDIS_STATUS_INVALID_PACKET;
+
+	if (!Info->Ipv6) {
+		if (type != AQ_ETHERTYPE_IPV4 || (ip[0] >> 4) != 4U ||
+		    (ip[0] & 0x0FU) * 4U != l3 || ip[9] != AQ_IPPROTO_TCP ||
+		    ipLength > 0xFFFFU)
+			return NDIS_STATUS_INVALID_PACKET;
+
+		ip[2] = (UCHAR)(ipLength >> 8);
+		ip[3] = (UCHAR)ipLength;
+		AqIpv4HeaderChecksum(ip, l3);
+	} else {
+		/*
+		 * Upstream sends a large frame only when the header after
+		 * the IPv6 header is TCP (aq_nic_map_skb, "Bad GSO mode").
+		 */
+		if (type != AQ_ETHERTYPE_IPV6 || (ip[0] >> 4) != 6U ||
+		    l3 != 40U || ip[6] != AQ_IPPROTO_TCP ||
+		    ipLength - 40U > 0xFFFFU)
+			return NDIS_STATUS_INVALID_PACKET;
+
+		ip[4] = (UCHAR)((ipLength - 40U) >> 8);
+		ip[5] = (UCHAR)(ipLength - 40U);
+	}
+
+	tcpLength = Length - tcp;
+	sum = (((ULONG)Frame[tcp + 16U] << 8) | Frame[tcp + 17U]) + tcpLength;
+	sum = (sum & 0xFFFFU) + (sum >> 16);
+	sum = (sum & 0xFFFFU) + (sum >> 16);
+	Frame[tcp + 16U] = (UCHAR)(sum >> 8);
+	Frame[tcp + 17U] = (UCHAR)sum;
+
+	*L3 = l3;
+	*L4 = l4;
+	return NDIS_STATUS_SUCCESS;
+}
+
+/*
+ * Put one frame into the ring. TxLock is held, and the ring has the
+ * descriptors that AqTxNeed counts. The descriptors get the values that
+ * aq_nic_map_skb gives them.
+ */
+static NDIS_STATUS AqTxFrame(PAQ_ADAPTER Adapter, PNET_BUFFER Nb,
+			     const AQ_TX_INFO *Info)
+{
+	struct aq_ring_s *ring = &Adapter->TxRing;
+	struct aq_ring_buff_s *buff;
+	ULONG length = NET_BUFFER_DATA_LENGTH(Nb);
+	unsigned int first = ring->sw_tail;
+	unsigned int data = Info->Lso ? aq_ring_next_dx(ring, first) : first;
+	unsigned int slot = data;
+	PUCHAR frame = Adapter->TxBufferVa[data];
+	NDIS_STATUS status;
+	ULONG frags = 0;
+	ULONG left;
+	ULONG l3 = 0;
+	ULONG l4 = 0;
+
+	/* Nothing is in the ring when the copy fails. */
+	if (!AqTxCopy(Adapter, Nb, data, length))
+		return NDIS_STATUS_RESOURCES;
+
+	if (Info->Lso) {
+		status = AqTxLsoHeaders(frame, length, Info, &l3, &l4);
+		if (status != NDIS_STATUS_SUCCESS)
+			return status;
+
+		/* The context descriptor */
+		buff = &ring->buff_ring[first];
+		buff->flags = 0U;
+		buff->mss = Info->Mss;
+		buff->is_gso_tcp = 1U;
+		buff->len_l4 = (u8)l4;
+		buff->len_pkt = length;
+		buff->len_l2 = (u8)AQ_ETH_HEADER;
+		buff->len_l3 = (u8)l3;
+		buff->eop_index = 0xffffU;
+		buff->is_ipv6 = Info->Ipv6 ? 1U : 0U;
+		frags++;
+	} else {
+		if (Info->IpCso)
+			AqTxIpv4Header(frame, length);
+
+		if (length < AQ_MIN_FRAME) {
+			NdisZeroMemory(frame + length, AQ_MIN_FRAME - length);
+			length = AQ_MIN_FRAME;
+		}
+	}
+
+	left = length;
+	for (;;) {
+		ULONG part = (left < AQ_BUFFER_SIZE) ? left : AQ_BUFFER_SIZE;
+
+		buff = &ring->buff_ring[slot];
+		buff->flags = 0U;
+		buff->len = part;
+		buff->pa = Adapter->TxBufferPa[slot];
+		if (slot == data) {
+			buff->len_pkt = length;
+			buff->is_sop = 1U;
+			/* As Upstream: a large frame also has these. */
+			if ((Info->Lso && !Info->Ipv6) || Info->IpCso)
+				buff->is_ip_cso = 1U;
+			if (Info->Lso || Info->TcpCso)
+				buff->is_tcp_cso = 1U;
+			if (Info->UdpCso)
+				buff->is_udp_cso = 1U;
+		} else {
+			buff->eop_index = 0xffffU;
+		}
+		frags++;
+
+		left -= part;
+		if (!left) {
+			buff->is_eop = 1U;
+			break;
+		}
+		slot = aq_ring_next_dx(ring, slot);
+	}
 
 	/*
 	 * The result is only the error state of the adapter. The frame is
 	 * in the ring in all cases.
 	 */
-	(void)Adapter->HwOps->hw_ring_tx_xmit(&Adapter->Hw, ring, 1U);
+	(void)Adapter->HwOps->hw_ring_tx_xmit(&Adapter->Hw, ring, frags);
 	return NDIS_STATUS_SUCCESS;
+}
+
+/* The status of a frame that the driver cannot send, from its length. */
+static NDIS_STATUS AqTxCheckLength(PAQ_ADAPTER Adapter, ULONG Length,
+				   const AQ_TX_INFO *Info)
+{
+	if (Info->Status != NDIS_STATUS_SUCCESS)
+		return Info->Status;
+
+	if (Length < AQ_ETH_HEADER)
+		return NDIS_STATUS_INVALID_LENGTH;
+	if (Info->Lso)
+		return (Length > AQ_LSO_MAX_FRAME) ?
+			NDIS_STATUS_INVALID_LENGTH : NDIS_STATUS_SUCCESS;
+	return (Length > AqMaxWireFrame(Adapter)) ?
+		NDIS_STATUS_INVALID_LENGTH : NDIS_STATUS_SUCCESS;
 }
 
 /*
@@ -104,17 +463,26 @@ static VOID AqTxDrain(PAQ_ADAPTER Adapter, AQ_NBL_LIST *Done)
 
 	while ((nbl = Adapter->TxQueueHead) != NULL) {
 		PNET_BUFFER nb = AQ_TX_NEXT_NB(nbl);
+		AQ_TX_INFO info;
+
+		AqTxGetInfo(Adapter, nbl, &info);
 
 		while (nb) {
+			ULONG length = NET_BUFFER_DATA_LENGTH(nb);
 			NDIS_STATUS status;
 
-			if (!aq_ring_avail_dx(ring)) {
-				AqTxReclaim(Adapter);
-				if (!aq_ring_avail_dx(ring))
-					return;
+			status = AqTxCheckLength(Adapter, length, &info);
+			if (status == NDIS_STATUS_SUCCESS) {
+				ULONG need = AqTxNeed(length, &info);
+
+				if (aq_ring_avail_dx(ring) < need) {
+					AqTxReclaim(Adapter);
+					if (aq_ring_avail_dx(ring) < need)
+						return;
+				}
+				status = AqTxFrame(Adapter, nb, &info);
 			}
 
-			status = AqTxFrame(Adapter, nb);
 			if (status != NDIS_STATUS_SUCCESS) {
 				Adapter->Counters.TxDropped++;
 				NET_BUFFER_LIST_STATUS(nbl) = status;
