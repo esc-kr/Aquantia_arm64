@@ -538,8 +538,9 @@ VOID AqPtpLinkChange(PAQ_ADAPTER Adapter, ULONG Mbps, BOOLEAN FullDuplex)
 		return;
 
 	/*
-	 * "AQC113 TSG requires >= 100 Mbps full-duplex": aq_ptp.c:1370
-	 * aq_ptp_clock_init takes the filters away for a different link.
+	 * "AQC113 TSG requires >= 100 Mbps full-duplex" (aq_nic.c:183):
+	 * aq_ptp.c:1370 aq_ptp_clock_init takes the filters away for a
+	 * different link.
 	 */
 	if (AqIsAtlantic2(Adapter))
 		AqPtpFilters(Adapter, (BOOLEAN)(Mbps >= 100U && FullDuplex));
@@ -580,11 +581,11 @@ VOID AqPtpLinkChange(PAQ_ADAPTER Adapter, ULONG Mbps, BOOLEAN FullDuplex)
 }
 
 /*
- * TRUE for a frame that Upstream sends through the PTP ring
- * (aq_main.c:102): UDP to the port 319 or 320 on IPv4 or on IPv6 with
- * no extension header, or the frame type of PTP. One difference: a
- * later fragment of an IPv4 datagram has no UDP header, so it is not a
- * PTP frame here.
+ * TRUE for a frame that Upstream sends through the PTP ring (the three
+ * tests at aq_main.c:110, :117 and :123): UDP to the port 319 or 320 on
+ * IPv4 or on IPv6 with no extension header, or the frame type of PTP.
+ * One difference: a later fragment of an IPv4 datagram has no UDP
+ * header, so it is not a PTP frame here.
  */
 BOOLEAN AqPtpIsPtpFrame(PNET_BUFFER Nb)
 {
@@ -658,6 +659,20 @@ static BOOLEAN AqPtpWaitOld(const AQ_PTP *Ptp)
 }
 
 /*
+ * The wait of a list is over. A list that is also in the send queue
+ * goes back to Windows from there (send.c). TxLock is held.
+ */
+static VOID AqPtpWaitDone(AQ_PTP_WAIT *Wait, AQ_NBL_LIST *Done)
+{
+	if (!Wait->Nbl)
+		return;
+
+	if (AqTxRelease(Wait->Nbl, AQ_TX_HOLD_STAMP))
+		AqListAppend(Done, Wait->Nbl);
+	Wait->Nbl = NULL;
+}
+
+/*
  * The oldest frame that waits is done. With Valid, Timestamp is its
  * send timestamp from the chip. TxLock is held. Upstream: aq_ptp.c:567
  * aq_ptp_tx_hwtstamp.
@@ -682,8 +697,7 @@ static VOID AqPtpWaitPop(PAQ_ADAPTER Adapter, u64 Timestamp, BOOLEAN Valid,
 	if (Valid)
 		AqPtpStamp(wait->Nbl,
 			   Timestamp + (ULONG64)(LONG64)ptp->OffsetEgress);
-	AqListAppend(Done, wait->Nbl);
-	wait->Nbl = NULL;
+	AqPtpWaitDone(wait, Done);
 }
 
 /*
@@ -755,10 +769,13 @@ static VOID AqPtpTxReclaim(PAQ_ADAPTER Adapter, AQ_NBL_LIST *Done)
 
 /*
  * Put one PTP frame into the PTP send ring. With Nbl, the list waits
- * for the send timestamp of the frame, and the caller takes the list
- * out of the send queue. TxLock is held. Upstream: aq_ptp.c:959
- * aq_ptp_xmit, which also does not make a frame wait for space:
- * "Drop packet because it doesn't make sence to delay it".
+ * for the send timestamp of the frame (AQ_TX_HOLD_STAMP). TxLock is
+ * held. Upstream: aq_ptp.c:959 aq_ptp_xmit, which also does not make a
+ * frame wait for space in the ring: "Drop packet because it doesn't
+ * make sence to delay it". One difference: with AQ_PTP_WAIT_COUNT
+ * frames that wait for a timestamp, the driver drops the frame;
+ * Upstream gives such a frame back to Linux for a later send
+ * (NETDEV_TX_BUSY, aq_ptp.c:987).
  */
 NDIS_STATUS AqPtpTxSend(PAQ_ADAPTER Adapter, PNET_BUFFER_LIST Nbl,
 			PNET_BUFFER Nb, const AQ_TX_INFO *Info,
@@ -793,6 +810,8 @@ NDIS_STATUS AqPtpTxSend(PAQ_ADAPTER Adapter, PNET_BUFFER_LIST Nbl,
 	wait->Nbl = Nbl;
 	wait->Tick = ptp->Tick;
 	ptp->WaitCount++;
+	if (Nbl)
+		AQ_TX_HOLD(Nbl) |= AQ_TX_HOLD_STAMP;
 	return NDIS_STATUS_SUCCESS;
 }
 
@@ -849,10 +868,7 @@ VOID AqPtpTxWatch(PAQ_ADAPTER Adapter)
 
 				if (ptp->Tick - wait->Tick < AQ_PTP_WAIT_PERIODS)
 					break;
-				if (wait->Nbl) {
-					AqListAppend(&done, wait->Nbl);
-					wait->Nbl = NULL;
-				}
+				AqPtpWaitDone(wait, &done);
 			}
 		}
 	}
@@ -884,10 +900,7 @@ VOID AqPtpTxFlush(PAQ_ADAPTER Adapter, BOOLEAN Reset)
 		AQ_PTP_WAIT *wait =
 			&ptp->Wait[(ptp->WaitHead + i) % AQ_PTP_WAIT_COUNT];
 
-		if (wait->Nbl) {
-			AqListAppend(&done, wait->Nbl);
-			wait->Nbl = NULL;
-		}
+		AqPtpWaitDone(wait, &done);
 	}
 
 	if (Reset) {

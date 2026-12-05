@@ -426,6 +426,24 @@ static __inline VOID AqListAppend(AQ_NBL_LIST *List, PNET_BUFFER_LIST Nbl)
 	List->Count++;
 }
 
+/*
+ * Two things can keep a send list with the driver: the list is in the
+ * send queue, and the list waits for the send timestamp of its first
+ * frame (ptp.c). The list goes back to Windows when the two are gone.
+ * TxLock guards the value.
+ */
+#define AQ_TX_HOLD(Nbl) \
+	(*(ULONG_PTR *)&NET_BUFFER_LIST_MINIPORT_RESERVED(Nbl)[1])
+#define AQ_TX_HOLD_QUEUE ((ULONG_PTR)1)
+#define AQ_TX_HOLD_STAMP ((ULONG_PTR)2)
+
+/* Take one of the two away. TRUE: the list can go back to Windows. */
+static __inline BOOLEAN AqTxRelease(PNET_BUFFER_LIST Nbl, ULONG_PTR Hold)
+{
+	AQ_TX_HOLD(Nbl) &= ~Hold;
+	return (BOOLEAN)(AQ_TX_HOLD(Nbl) == 0);
+}
+
 /* adapter.c */
 MINIPORT_INITIALIZE AqInitializeEx;
 MINIPORT_HALT AqHaltEx;
