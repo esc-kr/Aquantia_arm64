@@ -25,7 +25,8 @@ The result: the old files were not kept. Step 1 replaced them.
 | Steps 1 and 2 are written: the **Hardware layer** and the **Miniport layer** of the **Minimum data path** on **Atlantic 1** and **Atlantic 2** | `src/hw`, `src/miniport` |
 | Step 3 is written: checksum offload, large send, jumbo frames and RSS | `src/miniport/offload.c`, `rss.c`, `send.c`, `receive.c`, `interrupt.c`; `src/atlantic.inx` |
 | Step 4 is written: wake-on-LAN, flow control and `OID_GEN_LINK_PARAMETERS` | `src/miniport/power.c`, `link.c`; `src/hw` (10 more functions of **Upstream**); `src/atlantic.inx` |
-| Steps 1 to 4 are **Build-proven**: the driver builds for ARM64 and x64 with zero warnings, and the INF passes InfVerif | Workflow `build`, jobs "Driver ARM64" and "Driver x64" |
+| Step 5 is written: PTP hardware timestamps for NDIS packet timestamping | `src/miniport/ptp.c`, `send.c`, `receive.c`, `interrupt.c`; `src/hw` (74 more functions of **Upstream**); `src/atlantic.inx` |
+| Steps 1 to 5 are **Build-proven**: the driver builds for ARM64 and x64 with zero warnings, and the INF passes InfVerif | Workflow `build`, jobs "Driver ARM64" and "Driver x64" |
 | `src/hw` is equal to the text that `tools/port.py` makes from **Upstream** | Workflow `build`, job "Hardware layer equals Upstream" |
 | The structures that the firmware reads and writes have the Linux layout: 65 structures with 378 bit-fields, for ARM64 and x64 | The same job, step "Compare the firmware structures with their Linux layout" (`tools/layout_check.py`); the `AQ_STATIC_ASSERT` lines of `src/hw`, which the Microsoft compiler checks |
 | The driver was never run. No ARM64 code was run | [HARDWARE-TEST.md](HARDWARE-TEST.md) is the next action |
@@ -66,6 +67,7 @@ src/miniport/                   Miniport layer (knows Windows), written by hand
     offload.c                   settings of the registry, offload capabilities and offload OIDs
     rss.c                       RSS capabilities and the RSS OID
     power.c                     power states, wake-on-LAN capabilities and OIDs
+    ptp.c                       PTP: the clock of the chip, send and receive timestamps
 src/hw/                         Hardware layer (knows the chip, calls no NDIS function)
     aq_compat.h                 written by hand: the Linux names that the Upstream text uses
     aq_hw.h                     the one interface between the two layers
@@ -125,7 +127,7 @@ Exit: **Build-proven**.
 
 | Item | State | When |
 |---|---|---|
-| `aq_phy.c` | Not in the **Port**. For a chip with a twisted-pair port, **Upstream** calls `aq_phy_init` (`aq_nic.c:446`). For AQC111 and AQC112, which have the quirk `AQ_NIC_QUIRK_BAD_PTP` (`src/hw/hw_atl_b0.c`), it then calls `aq_phy_disable_ptp` (`aq_nic.c:455`); its comment says that PTP is "known to cause datapath problems" on those chips | Before the first test of such a chip. AQC100 has the media type fibre |
+| `aq_phy.c` | Not in the **Port**. For a chip with a twisted-pair port, **Upstream** calls `aq_phy_init` (`aq_nic.c:446`). For AQC111 and AQC112, which have the quirk `AQ_NIC_QUIRK_BAD_PTP` (`src/hw/hw_atl_b0.c`), it then calls `aq_phy_disable_ptp` (`aq_nic.c:455`); its comment says that PTP is "known to cause datapath problems" on those chips. The **Port** offers no PTP on a chip with this quirk (step 5) | Before the first test of such a chip. AQC100 has the media type fibre |
 | `hw_atl_a0.c` (revision A0 chips) | Not in the **Port**. `tools/port_spec.py` removes their entries from the device table | No step |
 | `OID_GEN_LINK_PARAMETERS` | Not in the OID list, although Microsoft's list of mandatory OIDs has it. The driver offers all link speeds of the chip | Step 4 |
 | Flow control | Off (`AqCfgStart` in `src/miniport/adapter.c`) | Step 4 |
@@ -156,8 +158,8 @@ Exit: **Build-proven** with both generations.
 
 | Item | State | When |
 |---|---|---|
-| PTP on Atlantic 2 | `tools/port_spec.py` removes the PTP clock start from `hw_atl2_hw_reset` and the PTP ring branch from the two ring init functions | Step 5 |
-| Receive filters of Atlantic 2 for one protocol, address or VLAN (`hw_atl2_hw_fl2_set`, `_fl3l4_set`, `_vlan_set`, `hw_atl2.c:1381-1596`) | Not in the **Port**. The same filters of Atlantic 1 are also not there | No step yet. See the missing checks |
+| PTP on Atlantic 2 | In step 2, `tools/port_spec.py` removed the PTP clock start from `hw_atl2_hw_reset` and the PTP ring branch from the two ring init functions | Step 5 took these rules away |
+| Receive filters of Atlantic 2 for one protocol, address or VLAN (`hw_atl2_hw_fl2_set`, `_fl3l4_set`, `_vlan_set`, `hw_atl2.c:1381-1596`) | Step 5 added `hw_atl2_hw_fl3l4_set`, `hw_atl2_hw_fl2_set` and `hw_atl2_hw_fl2_clear`, and the same functions of Atlantic 1; PTP uses the first one. The VLAN filter functions are not in the **Port**. No function of the **Miniport layer** sets a filter for a user | No step yet. See the missing checks |
 | An Atlantic 2 device ID in the install file | Not there: no Atlantic 2 adapter was tested. [HARDWARE-TEST.md](HARDWARE-TEST.md), "A different device ID", tells how to add one for a test | After the first test |
 | Byte counters for each frame type on Atlantic 2 | Not reported: the B0 firmware interface gives only the total (`aq_a2_fill_b0_stats` in `src/hw/hw_atl2_utils_fw.c`) | No step |
 
@@ -192,7 +194,7 @@ The Linux lines are those of the tree at the pinned commit.
 | Item | **Port** | **Upstream** |
 |---|---|---|
 | Send rings | One, on vector 0 | One for each vector (`aq_vec.c`) |
-| Interrupt messages | One for each receive queue. The link state is read one time in each second | Also one for the link state and one for PTP (`aq_nic.c:66`) |
+| Interrupt messages | One for each receive queue. The link state is read one time in each second. From step 5 on: one more for PTP when `*PtpHardwareTimestamp` is 1 | Also one for the link state and one for PTP (`aq_nic.c:69`) |
 | RSS before Windows sets it, and after Windows switches it off | All frames go to ring 0 | The frames are spread on all rings (`aq_nic.c:45`) |
 | Hash value of a received frame | Not given to Windows | Given to Linux (`aq_ring.c`, `skb_set_hash`) |
 | Frame types with a hash on **Atlantic 2** | The types that the last request of Windows named (`AqRssHashTypes` in `rss.c`), from the four that the driver reports: IPv4, TCP on IPv4, IPv6, TCP on IPv6 | All types of the register, UDP also (`hw_atl2.c:595`, `HW_ATL2_RPF_RSS_HASH_TYPE_ALL`) |
@@ -252,7 +254,53 @@ The **Hardware layer** gets 10 more functions of **Upstream** by rule (`tools/po
 
 ## Step 5: PTP
 
-**Upstream**: `hw_atl_b0.c:1232-1440`, `aq_fw3x_enable_ptp` (`hw_atl_utils_fw2x.c:447`), and `aq_ptp.c`. Windows side: NDIS packet timestamping, which starts at NDIS 6.82.
+The **Hardware layer** gets 74 more functions of **Upstream** by rule (`tools/port_spec.py`), and the chip tables get their PTP and filter entries of **Upstream** again. The **Miniport layer** gets `ptp.c`. The Windows side is NDIS packet timestamping (NDIS 6.82 and later): it gives Windows the hardware timestamps of PTP version 2 frames in UDP, and the value of the clock of the adapter.
+
+| Feature | **Upstream** | Windows side |
+|---|---|---|
+| The clock of the chip | Start: `aq_ptp_init` (`aq_ptp.c:1399`). **Atlantic 1**: `aq_fw3x_enable_ptp` (`hw_atl_utils_fw2x.c:447`), `hw_atl_b0_get_ptp_ts` (`hw_atl_b0.c:1232`). **Atlantic 2**: `hw_atl2_enable_ptp` (`hw_atl2.c:916`), `aq_get_ptp_ts` (`:933`) | `OID_TIMESTAMP_GET_CROSSTIMESTAMP` (`AqOidCrossTimestamp` in `ptp.c`): the counter of Windows, the clock, and the counter again |
+| The PTP rings and their interrupt vector | `aq_ptp_ring_alloc` (`aq_ptp.c:1172`), `aq_ptp_ring_init` (`:1056`), `aq_ptp_ring_start` (`:1115`), `aq_ptp_ring_stop` (`:1144`), `aq_ptp_poll` (`:867`). The vector is the last one (`aq_nic.c:472`) | `AqPtpAllocate`, `AqPtpInit`, `AqPtpStart`, `AqPtpStop` in `ptp.c`; `AqDpcPtp` in `interrupt.c` |
+| Receive timestamp | A filter puts the frames for the UDP port 319 into the PTP receive ring: `aq_ptp_dpath_enable` (`aq_ptp.c:634`), `hw_atl_b0_hw_fl3l4_set` (`hw_atl_b0.c:1466`), `hw_atl2_hw_fl3l4_set` (`hw_atl2.c:1381`). The chip puts the timestamp after the frame: `hw_atl_b0_rx_extract_ts` (`hw_atl_b0.c:1386`), `hw_atl2_hw_rx_extract_ts` (`hw_atl2.c:963`) | `NdisSetNblTimestampInfo` on the received list (`AqRxAdd` and `AqRxPrepare` in `receive.c`) |
+| Send timestamp | `aq_ndev_start_xmit` (`aq_main.c:97`) and `aq_ptp_xmit` (`aq_ptp.c:959`) put each PTP frame into the PTP send ring. **Atlantic 1** gives the timestamps in a third ring: `hw_atl_b0_hw_ring_hwts_rx_fill` (`hw_atl_b0.c:849`), `hw_atl_b0_hw_ring_hwts_rx_receive` (`:871`), `hw_atl_b0_extract_hwts` (`:1419`). **Atlantic 2** writes the timestamp into the descriptor: `hw_atl2_hw_ring_tx_ptp_get_ts` (`hw_atl2.c:946`) | A list with one PTP frame goes back to Windows with the timestamp of that frame (`AqTxDrain` in `send.c`; `AqPtpTxSend`, `AqPtpTxReclaim` in `ptp.c`) |
+| The delay of the PHY at each speed | `aq_ptp_tm_offset_set` (`aq_ptp.c:112`). The firmware gives the values of **Atlantic 1**; `hw_atl2.h` has the values of **Atlantic 2** | As **Upstream**: subtracted from a receive timestamp and added to a send timestamp (`AqPtpLinkChange`) |
+| The switch | Linux switches the timestamps on and off while the adapter runs: `aq_ptp_hwtstamp_config_set` (`aq_ptp.c:815`) | Keyword `*PtpHardwareTimestamp`, default 0 (Microsoft, "Standardized INF keywords for NDIS packet timestamping"). The driver reads it at the start |
+
+### What the driver tells Windows
+
+`AqPtpIndicate` sends `NDIS_STATUS_TIMESTAMP_CAPABILITY` and `NDIS_STATUS_TIMESTAMP_CURRENT_CONFIG` at the end of `AqInitializeEx`, if the adapter can make timestamps. With the keyword 0, all values of the current configuration are "off".
+
+| Value | Content | Proof |
+|---|---|---|
+| `HardwareClockFrequencyHz` | 1,000,000,000 | The clocks count nanoseconds: `hw_atl_b0_get_ptp_ts` makes the value from seconds and nanoseconds, and `hw_atl2_adj_clock_freq` sets the step of the **Atlantic 2** clock in nanoseconds |
+| `CrossTimestamp` | TRUE | The driver has `OID_TIMESTAMP_GET_CROSSTIMESTAMP` |
+| `PtpV2OverUdpIPv4EventMsgReceiveHw`, `PtpV2OverUdpIPv4EventMsgTransmitHw` | TRUE | The filters are for the UDP port 319, the port of the event messages. **Upstream** reports the same to Linux: the event filters only (`aq_ethtool.c:673`) |
+| `PtpV2OverUdpIPv6EventMsgReceiveHw`, `PtpV2OverUdpIPv6EventMsgTransmitHw` | TRUE on **Atlantic 2** only | **Atlantic 1** gets one filter, for IPv4 (`aq_ptp.c:663`) |
+| All other flags | FALSE | No source proves a timestamp for other frames |
+
+### Differences from Upstream in step 5
+
+| Item | **Upstream** | **Port** |
+|---|---|---|
+| Interrupt message for PTP | One vector is kept for PTP in each case (`aq_nic_cfg_update_num_vecs`, `aq_nic.c:69`) | Kept only with the keyword 1 (`AqQueueCount` in `adapter.c`). The adapter then can have one receive queue fewer, also when the firmware reports no PTP |
+| Frames that get a timestamp on receive | The filter that Linux selects: UDP, the frame type `0x88F7`, or the two (`aq_ptp_parse_rx_filters`, `aq_ptp.c:784`) | The UDP filters only. Microsoft: "PTP over raw Ethernet is not supported" (the keyword page). A send frame with the type `0x88F7` goes to the PTP send ring, as **Upstream**, so that the send timestamps of **Atlantic 1** stay in step |
+| **Atlantic 2**: destination addresses of the receive filters | 224.0.1.129, 224.0.0.107, ff0e::181 and ff02::6b (`aq_ptp.c:31-37`) | The same. Microsoft's page "Attaching timestamps to packets" says that a driver should not limit the timestamps to the multicast addresses; each filter of **Upstream** for **Atlantic 2** has an address |
+| A chip with the quirk `AQ_NIC_QUIRK_BAD_PTP` (AQC111, AQC112) | PTP is switched off in the PHY (`aq_nic.c:455`) | No PTP (`AqPtpWanted`). `aq_phy.c` is not in the **Port**, so the PHY is not changed |
+| The value of the clock | Set to the time of Linux, and changed by Linux (`aq_ptp_clock_init`, `aq_ptp.c:1370`; `aq_ptp_adjfine`, `:306`) | Never set and never changed: Windows wants "the raw hardware clock value" (Microsoft, `OID_TIMESTAMP_GET_CROSSTIMESTAMP`). The clock of **Atlantic 2** starts again at each start of the chip (`hw_atl2_tsg_clock_reset` in `hw_atl2_enable_ptp`) |
+| A send timestamp that does not come | **Atlantic 1**: 10 seconds after the last PTP send, all frames that wait are dropped (`AQ_PTP_TX_TIMEOUT`, `aq_ptp.c:25`, `:262`). **Atlantic 2**: 1 second for each frame (`aq_nic.c:839`) | 1 to 2 seconds on the two generations (`AQ_PTP_WAIT_PERIODS` periods of the service timer). The list goes back to Windows with the timestamp 0, which is "no timestamp" |
+| A list of Windows with more than one frame | Not possible: Linux gives one frame at a time | Each PTP frame of the list goes to the PTP send ring. The list gets the timestamp 0 |
+| No space in the PTP send ring | The frame is dropped (`aq_ptp.c:978`) | The same, with the status `NDIS_STATUS_RESOURCES` |
+| A frame of the PTP receive ring in more than one buffer | The timestamp is read from the first buffer (`aq_ring.c:679`) | The frame is dropped and counted as a receive error |
+| A later fragment of an IPv4 datagram | No test for a fragment (`aq_main.c:109`) | Not a PTP frame: it has no UDP header |
+| `cfg->is_ptp` | True with fewer than 3 traffic classes (`aq_nic.c:1670`) | The same from step 5 on, also with the keyword 0. In steps 1 to 4 it was false. With the value true, `hw_atl_b0_hw_qos_set` and the same function of **Atlantic 2** keep a part of the frame memory of the chip for the PTP traffic class, and they do not write the arbiter mode of the send scheduler ("MAC FW sets arb mode itself if PTP is enabled") |
+
+### Not in step 5
+
+| Item | State | When |
+|---|---|---|
+| Clock set and clock speed (`aq_ptp_adjfine`, `aq_ptp_adjtime`, `aq_ptp_settime`, `aq_ptp.c:306-368`, with the chip operations `hw_adj_sys_clock` and `hw_adj_clock_freq`) | Not in **Parity**. The WDK headers have three timestamp requests, and all three are queries (`OID_TIMESTAMP_CAPABILITY`, `OID_TIMESTAMP_CURRENT_CONFIG`, `OID_TIMESTAMP_GET_CROSSTIMESTAMP`, `ntddndis.h:10865-10884`). Microsoft's overview page: Windows uses the clock of the adapter "as a free running clock" | No step |
+| The pins of the chip: pulse output, external timestamps, `sync1588` (`aq_ptp_gpio_feature_enable`, `aq_ptp.c:519`, with the chip operations `hw_gpio_pulse`, `hw_extts_gpio_enable` and `hw_ts_to_sys_clock`) | Not in **Parity**: a text search of the 10 Microsoft pages for packet timestamping for the words pulse, PPS, GPIO and adjust found no line | No step |
+| Software timestamps (`*SoftwareTimestamp`) | Not offered. **Upstream** calls `skb_tx_timestamp` (`aq_nic.c:941`), which is a function of Linux, not of the chip | No step |
+| The frame type filter for PTP in Ethernet frames (`hw_atl_b0_hw_fl2_set`, `hw_atl2_hw_fl2_set`) | The **Hardware layer** has the functions. The **Miniport layer** does not call them | No step: see the differences |
 
 ## Step 6: MACsec
 
@@ -282,6 +330,13 @@ The procedure, with the commands, is [HARDWARE-TEST.md](HARDWARE-TEST.md): prepa
 | The firmware version of a real adapter | It selects the firmware 1.x or the 2.x interface; the first test runs only one of them |
 | If the port of the ARM64 test machine carries PCIe | The adapter is a PCIe device behind Thunderbolt or USB4 |
 | If Windows has an interface for the receive filters of **Upstream** (`aq_filters.c`: a filter for one protocol, address or VLAN, which Linux sets with `ethtool`) | **Parity** has each feature that Windows can use. No step has these filters, and no search was made |
+| A timestamp on a real adapter | No timestamp was read. The first PTP test must compare a send and a receive timestamp with those of the link partner |
+| If **Atlantic 1** gives one send timestamp for each frame of the PTP send ring | The driver, as **Upstream**, gives the timestamps to the frames in the order of the sends (`AqPtpTxReclaim` in `src/miniport/ptp.c`). No source says that a frame for the UDP port 320, an IPv6 frame or a frame with the type `0x88F7` also gets a timestamp. If one does not, later timestamps go to the wrong frames until the wait time ends |
+| The number of interrupt messages that Windows gives | PTP needs one message more than the receive queues. The INF asks for 8 (`MessageNumberLimit`). With one message, PTP stays off |
+| The interrupt message of the PTP vector | The same open point as for the receive queues: the driver handles the last message as the last vector of the chip. If they differ, the PTP rings get no interrupt: a send timestamp comes only with the service timer, and no frame of the PTP receive ring goes to Windows |
+| The clock value after a start of the chip | Windows reads the clock again and again, so a new start value must not break it; no page of Microsoft that was read says what a driver must do when the clock starts again (**Atlantic 2**: at each start of the chip). No source says what value the clock of **Atlantic 1** has after `aq_fw3x_enable_ptp` |
+| A program on Windows that shows the timestamps | No page of Microsoft that was read names one. Without it, the PTP test of [HARDWARE-TEST.md](HARDWARE-TEST.md) proves only that traffic moves with the keyword 1 |
+| The memory barriers of the PTP code on ARM64 | `src/hw/aq_compat.h` makes `wmb()` and `dma_rmb()` of Linux with `KeMemoryBarrier`. No test on ARM64 hardware proved that this is sufficient for the descriptor writes |
 | A run on an **Atlantic 2** adapter | Its reset, its firmware interface and its receive filters are different code from **Atlantic 1** |
 | A text search of Microsoft's network driver docs for MACsec | Only the page names were searched (0 of 2,469 have "macsec") |
 | Marvell's download page | It returned HTTP 403. The Microsoft Update Catalog has no ARM64 Marvell AQtion driver in the first result page of the `DEV_00B1` and `DEV_04C0` searches (38 AMD64, 12 x86) |

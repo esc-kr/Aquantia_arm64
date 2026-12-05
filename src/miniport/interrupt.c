@@ -9,7 +9,8 @@
  * The receive queue n uses the interrupt vector n of the chip, and the
  * driver handles the interrupt message n of Windows as that vector. The
  * one send ring uses the vector 0. With one receive queue, all work is
- * on the vector 0, as it is with a line interrupt.
+ * on the vector 0, as it is with a line interrupt. The PTP rings use
+ * the last vector (ptp.c); aq_ptp.c:867 aq_ptp_poll is their work.
  */
 
 #include "miniport.h"
@@ -113,10 +114,34 @@ static BOOLEAN AqDpcQueue(PAQ_ADAPTER Adapter, ULONG Index, ULONG Budget,
 	return FALSE;
 }
 
+/* The work for the vector of the PTP rings. */
+static BOOLEAN AqDpcPtp(PAQ_ADAPTER Adapter, ULONG Budget, BOOLEAN Repeat)
+{
+	AQ_RX_QUEUE *queue = &Adapter->Ptp.Rx;
+	BOOLEAN more;
+
+	AqPtpTxService(Adapter);
+
+	do {
+		more = AqReceive(queue, Budget);
+	} while (more && Repeat);
+
+	if (more)
+		return TRUE;
+
+	/* The same rule as in AqDpcQueue. */
+	NdisDprAcquireSpinLock(&queue->Lock);
+	if (Adapter->HwUp && !AqIsRemoved(Adapter))
+		Adapter->HwOps->hw_irq_enable(&Adapter->Hw,
+					      AQ_VEC_MASK(Adapter->Ptp.Vector));
+	NdisDprReleaseSpinLock(&queue->Lock);
+	return FALSE;
+}
+
 /*
  * Message is the interrupt message, or 0 for the line interrupt. A
- * message that is not the vector of a queue gets the work of all
- * queues, so that no vector stays off.
+ * message that is not the vector of a queue or of PTP gets all the
+ * work, so that no vector stays off.
  */
 static VOID AqDpc(PAQ_ADAPTER Adapter, ULONG Message,
 		  PNDIS_RECEIVE_THROTTLE_PARAMETERS Throttle)
@@ -142,11 +167,15 @@ static VOID AqDpc(PAQ_ADAPTER Adapter, ULONG Message,
 
 	if (Message < Adapter->RxQueues) {
 		more = AqDpcQueue(Adapter, Message, budget, repeat);
+	} else if (Adapter->Ptp.On && Message == Adapter->Ptp.Vector) {
+		more = AqDpcPtp(Adapter, budget, repeat);
 	} else {
 		for (i = 0; i < Adapter->RxQueues; i++) {
 			if (AqDpcQueue(Adapter, i, budget, repeat))
 				more = TRUE;
 		}
+		if (Adapter->Ptp.On && AqDpcPtp(Adapter, budget, repeat))
+			more = TRUE;
 	}
 
 	if (Throttle)

@@ -15,6 +15,13 @@
 #include <wdm.h>
 
 /*
+ * ws2def.h gives IPPROTO_ICMP, IPPROTO_TCP, IPPROTO_UDP and IPPROTO_SCTP
+ * with the values of Linux (include/uapi/linux/in.h). NDIS includes the
+ * same header, so the names cannot be macros here.
+ */
+#include <ws2def.h>
+
+/*
  * Three warnings of level 4 are off in the Hardware layer, because they
  * report the style of the Upstream code and not an error:
  *   C4100  a function does not use one of its parameters
@@ -41,7 +48,9 @@ typedef unsigned __int64 uint64_t;
 typedef u16 __le16;
 typedef u32 __le32;
 typedef u64 __le64;
+typedef u16 __be16;
 typedef u32 __be32;
+typedef u64 __be64;
 typedef u64 dma_addr_t;
 
 typedef _Bool bool;
@@ -56,6 +65,19 @@ typedef _Bool bool;
 #define ETH_ALEN 6
 #define ETH_P_8021Q 0x8100
 #define ETH_P_8021AD 0x88A8
+#define ETH_P_1588 0x88F7
+
+/* The Ethernet header, as in the Linux file include/uapi/linux/if_ether.h. */
+#pragma pack(push, 1)
+struct ethhdr {
+	unsigned char h_dest[ETH_ALEN];
+	unsigned char h_source[ETH_ALEN];
+	__be16 h_proto;
+};
+#pragma pack(pop)
+
+/* Nanoseconds in one second. Linux gives it the type long, which has 64 bits. */
+#define NSEC_PER_SEC 1000000000LL
 
 /*
  * Build checks. The Linux macro BUILD_BUG_ON_MSG stops the build when the
@@ -80,6 +102,57 @@ typedef _Bool bool;
 #define unlikely(x) (x)
 #define le16_to_cpu(x) (x)
 #define __swab32(x) RtlUlongByteSwap(x)
+
+/*
+ * Byte order. Windows runs little-endian on x64 and on ARM64, so a
+ * little-endian value needs no change and a big-endian value is swapped.
+ */
+#define le32_to_cpu(x) (x)
+#define le64_to_cpu(x) (x)
+#define be32_to_cpu(x) RtlUlongByteSwap(x)
+#define be64_to_cpu(x) RtlUlonglongByteSwap(x)
+#define htons(x) RtlUshortByteSwap(x)
+
+/*
+ * One read or one write that the compiler does not remove, join or move,
+ * as the Linux macros in include/asm-generic/rwonce.h do.
+ */
+#define READ_ONCE(x) (*(const volatile __typeof__(x) *)&(x))
+#define WRITE_ONCE(x, val) \
+	do { \
+		*(volatile __typeof__(x) *)&(x) = (val); \
+	} while (0)
+
+/*
+ * Memory barriers for memory that the adapter reads and writes. Linux
+ * wmb orders writes before a register write that starts the adapter, and
+ * dma_rmb orders reads of a descriptor. KeMemoryBarrier orders all reads
+ * and writes, which also gives the two orders.
+ */
+#define wmb() KeMemoryBarrier()
+#define dma_rmb() KeMemoryBarrier()
+
+/* 64-bit division, as in the Linux file include/linux/math64.h. */
+static __inline u64 div_u64_rem(u64 dividend, u32 divisor, u32 *remainder)
+{
+	*remainder = (u32)(dividend % divisor);
+	return dividend / divisor;
+}
+
+static __inline u64 div_u64(u64 dividend, u32 divisor)
+{
+	return dividend / divisor;
+}
+
+static __inline u64 div64_u64(u64 dividend, u64 divisor)
+{
+	return dividend / divisor;
+}
+
+static __inline u64 mul_u32_u32(u32 a, u32 b)
+{
+	return (u64)a * b;
+}
 
 /* The number of bits that are set in a byte. */
 static __inline unsigned int hweight8(u8 value)
@@ -110,8 +183,14 @@ static __inline void ether_addr_copy(u8 *dst, const u8 *src)
 #ifndef EBUSY
 #define EBUSY 16
 #endif
+#ifndef ENODEV
+#define ENODEV 19
+#endif
 #ifndef EINVAL
 #define EINVAL 22
+#endif
+#ifndef ENOSPC
+#define ENOSPC 28
 #endif
 #ifndef EBADRQC
 #define EBADRQC 56

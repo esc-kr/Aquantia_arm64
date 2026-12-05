@@ -30,6 +30,7 @@ static NDIS_STRING AqKeyLso6 = NDIS_STRING_CONST("*LsoV2IPv6");
 static NDIS_STRING AqKeyRss = NDIS_STRING_CONST("*RSS");
 static NDIS_STRING AqKeyRssQueues = NDIS_STRING_CONST("*NumRSSQueues");
 static NDIS_STRING AqKeyFlowControl = NDIS_STRING_CONST("*FlowControl");
+static NDIS_STRING AqKeyPtp = NDIS_STRING_CONST("*PtpHardwareTimestamp");
 
 /* The values of a checksum keyword: bit 0 is send, bit 1 is receive. */
 #define AQ_KEY_TX 1U
@@ -116,6 +117,12 @@ VOID AqReadSettings(PAQ_ADAPTER Adapter)
 						    AQ_CFG_FC_MODE,
 						    AQ_NIC_FC_OFF,
 						    AQ_NIC_FC_FULL);
+
+	/*
+	 * Microsoft, "Standardized INF keywords for NDIS packet
+	 * timestamping": the default is "off".
+	 */
+	Adapter->Ptp.Keyword = (BOOLEAN)AqReadKeyword(config, &AqKeyPtp, 0, 0, 1);
 
 	if (config)
 		NdisCloseConfiguration(config);

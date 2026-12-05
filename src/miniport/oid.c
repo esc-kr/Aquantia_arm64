@@ -51,6 +51,7 @@ NDIS_OID AqSupportedOids[] = {
 	OID_PNP_SET_POWER,
 	OID_PM_PARAMETERS,
 	OID_GEN_LINK_PARAMETERS,
+	OID_TIMESTAMP_GET_CROSSTIMESTAMP,
 	OID_TCP_OFFLOAD_PARAMETERS,
 	OID_OFFLOAD_ENCAPSULATION,
 	OID_GEN_RECEIVE_SCALE_PARAMETERS,
@@ -159,6 +160,7 @@ static NDIS_STATUS AqOidQuery(PAQ_ADAPTER Adapter, PNDIS_OID_REQUEST Request)
 	NDIS_STATISTICS_INFO statistics;
 	NDIS_HARDWARE_STATUS hardwareStatus;
 	NDIS_MEDIUM medium;
+	NDIS_STATUS status;
 	const VOID *source;
 	ULONG64 value64 = 0;
 	ULONG value32 = 0;
@@ -323,6 +325,17 @@ static NDIS_STATUS AqOidQuery(PAQ_ADAPTER Adapter, PNDIS_OID_REQUEST Request)
 		Request->DATA.QUERY_INFORMATION.BytesWritten = 0;
 		return NDIS_STATUS_SUCCESS;
 
+	/* The driver writes only a part of the structure (ptp.c). */
+	case OID_TIMESTAMP_GET_CROSSTIMESTAMP:
+		status = AqOidCrossTimestamp(Adapter, buffer, length, &size);
+		Request->DATA.QUERY_INFORMATION.BytesWritten =
+			(status == NDIS_STATUS_SUCCESS) ? size : 0;
+		if (status == NDIS_STATUS_INVALID_LENGTH) {
+			Request->DATA.QUERY_INFORMATION.BytesNeeded = size;
+			status = NDIS_STATUS_BUFFER_TOO_SHORT;
+		}
+		return status;
+
 	default:
 		return NDIS_STATUS_NOT_SUPPORTED;
 	}
@@ -353,12 +366,6 @@ static NDIS_STATUS AqOidQuery(PAQ_ADAPTER Adapter, PNDIS_OID_REQUEST Request)
 	return NDIS_STATUS_SUCCESS;
 }
 
-/*
- * Go to a new power state. To leave D0, the driver stops the chip and
- * tells the firmware to drop the link. To come back, it starts the chip
- * as the first time. Upstream: aq_pci_func.c:379 aq_suspend_common and
- * aq_pci_func.c:400 atl_resume_common.
- */
 static NDIS_STATUS AqOidSet(PAQ_ADAPTER Adapter, PNDIS_OID_REQUEST Request)
 {
 	PVOID buffer = Request->DATA.SET_INFORMATION.InformationBuffer;

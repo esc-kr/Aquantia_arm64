@@ -446,6 +446,21 @@ static int aq_fw2x_set_power(struct aq_hw_s *self, unsigned int power_state,
 	return err;
 }
 
+/* Upstream: hw_atl/hw_atl_utils_fw2x.c:447 */
+static void aq_fw3x_enable_ptp(struct aq_hw_s *self, int enable)
+{
+	u32 ptp_opts = aq_hw_read_reg(self, HW_ATL_FW3X_EXT_STATE_ADDR);
+	u32 all_ptp_features = BIT(CAPS_EX_PHY_PTP_EN) |
+						   BIT(CAPS_EX_PTP_GPIO_EN);
+
+	if (enable)
+		ptp_opts |= all_ptp_features;
+	else
+		ptp_opts &= ~all_ptp_features;
+
+	aq_hw_write_reg(self, HW_ATL_FW3X_EXT_CONTROL_ADDR, ptp_opts);
+}
+
 /* Upstream: hw_atl/hw_atl_utils_fw2x.c:525 */
 static int aq_fw2x_set_flow_control(struct aq_hw_s *self)
 {
@@ -489,6 +504,7 @@ const struct aq_fw_ops aq_fw_2x_ops = {
 	.set_power          = aq_fw2x_set_power,
 	.set_flow_control   = aq_fw2x_set_flow_control,
 	.get_flow_control   = aq_fw2x_get_flow_control,
+	.enable_ptp         = aq_fw3x_enable_ptp,
 	.set_downshift      = aq_fw2x_set_downshift,
 	.set_media_detect   = aq_fw2x_set_media_detect,
 };

@@ -128,6 +128,19 @@ Step 4 of the plan added these. Do these tests after the traffic test passes.
 | Sleep and wake with no wake mode | Set `*WakeOnMagicPacket` to 0 with `Set-NetAdapterAdvancedProperty` | Put the test machine to sleep and wake it with the keyboard. The link must come back, and traffic must move |
 | Sleep on disconnect | Off. On: `Set-NetAdapterAdvancedProperty -Name NAME -RegistryKeyword '*DeviceSleepOnDisconnect' -RegistryValue 1` | Do this test last. Remove the cable, wait one minute, and connect the cable: the link must come back. If it does not, disable and enable the adapter in Device Manager, and set the value 0 |
 
+### PTP hardware timestamps
+
+Step 5 of the plan added these. They are off after the install. Do this test after the tests above pass.
+
+1. Record the PTP line of the debug output of the driver: keyword, "adapter can", "on", vector.
+2. `Set-NetAdapterAdvancedProperty -Name NAME -RegistryKeyword '*PtpHardwareTimestamp' -RegistryValue 1`. The adapter starts again.
+3. Record the PTP line again. With "on" = 1, the adapter has one receive queue fewer if Windows gave no spare interrupt message.
+4. Do the traffic test again. With PTP on, the chip has one more receive ring and one more send ring.
+
+This test proves only that traffic moves with PTP on. No program that shows the timestamps is named here: see "Checks that are still missing" in [PLAN.md](PLAN.md). If you have a PTP program for Windows and a link partner with PTP, record the offset that the program reports.
+
+If traffic stops with the keyword 1, set it to 0, and record the step.
+
 ## 7. Stop and start
 
 Do each of these while `iperf3` runs, then make sure that traffic moves again:
@@ -174,6 +187,7 @@ Look at these first when a step fails.
 | **Atlantic 2** | `src/hw/hw_atl2*.c` | A different reset, a different firmware interface, and receive filters that go through the action resolver table of the chip. A test on **Atlantic 1** proves none of them |
 | Frame length | `AqReceive` in `src/miniport/receive.c` | The driver gives Windows the length that the **Hardware layer** reports. Compare the length of a received frame with the length that the link partner sent |
 | Receive with few free buffers | `AqReceive`, flag `NDIS_RECEIVE_FLAGS_RESOURCES` | It occurs only under load |
+| PTP | `src/miniport/ptp.c` | No timestamp was read from a chip. On **Atlantic 1** the send timestamps come in a ring of their own, in the order of the sends; if the chip gives no timestamp for one frame, the next timestamps go to the wrong frames for 1 to 2 seconds |
 | ARM64 | All files | The ARM64 build is compiled and linked in GitHub Actions. No ARM64 code was run |
 
 ## What to record
