@@ -530,6 +530,19 @@ static VOID AqSetHwUp(PAQ_ADAPTER Adapter, BOOLEAN Up)
 	AqUnlockAll(Adapter);
 }
 
+/* aq_vec_stop and hw_stop of aq_nic_stop. HwMutex is held. */
+static VOID AqChipStop(PAQ_ADAPTER Adapter)
+{
+	const struct aq_hw_ops *ops = Adapter->HwOps;
+	struct aq_hw_s *hw = &Adapter->Hw;
+	ULONG i;
+
+	ops->hw_ring_tx_stop(hw, &Adapter->TxRing);
+	for (i = 0; i < Adapter->RxQueues; i++)
+		ops->hw_ring_rx_stop(hw, &Adapter->Rx[i].Ring);
+	ops->hw_stop(hw);
+}
+
 /* Reset the chip and start the data path. PASSIVE_LEVEL, HwMutex held. */
 NDIS_STATUS AqNicUp(PAQ_ADAPTER Adapter)
 {
@@ -562,6 +575,9 @@ NDIS_STATUS AqNicUp(PAQ_ADAPTER Adapter)
 	if (err < 0)
 		goto err_exit;
 
+	/* hw_init of Atlantic 2 sets all hash types. */
+	AqRssHashTypes(Adapter);
+
 	/* aq_vec_init, with aq_ring.c:230 aq_ring_init */
 	Adapter->TxRing.hw_head = 0U;
 	Adapter->TxRing.sw_head = 0U;
@@ -589,38 +605,47 @@ NDIS_STATUS AqNicUp(PAQ_ADAPTER Adapter)
 	Adapter->Cfg.is_mc_list_enabled = (flags & AQ_IFF_MULTICAST) ? 1U : 0U;
 	err = ops->hw_multicast_list_set(hw, Adapter->McList, Adapter->McCount);
 	if (err < 0)
-		goto err_exit;
+		goto err_stop;
 
 	err = ops->hw_packet_filter_set(hw, flags);
 	if (err < 0)
-		goto err_exit;
+		goto err_stop;
 
 	/* aq_vec_start */
 	err = ops->hw_ring_tx_start(hw, &Adapter->TxRing);
 	if (err < 0)
-		goto err_exit;
+		goto err_stop;
 
 	for (i = 0; i < Adapter->RxQueues; i++) {
 		err = ops->hw_ring_rx_start(hw, &Adapter->Rx[i].Ring);
 		if (err < 0)
-			goto err_exit;
+			goto err_stop;
 	}
 
 	err = ops->hw_start(hw);
 	if (err < 0)
-		goto err_exit;
+		goto err_stop;
 
 	err = ops->hw_interrupt_moderation_set(hw);
 	if (err)
-		goto err_exit;
+		goto err_stop;
 
 	AqSetHwUp(Adapter, TRUE);
 
 	err = AqInterruptOn(Adapter);
-	if (err < 0) {
+	if (err < 0)
 		AqNicDown(Adapter, NDIS_STATUS_FAILURE, FALSE);
-		goto err_exit;
-	}
+	goto err_exit;
+
+err_stop:
+	/*
+	 * aq_main.c:73, aq_ndev_open: aq_nic_stop after a failed
+	 * aq_nic_start. HwUp is FALSE, so AqNicDown does not stop the chip
+	 * later, and a ring that stays on can write to receive buffers
+	 * that the driver released.
+	 */
+	if (!AqIsRemoved(Adapter))
+		AqChipStop(Adapter);
 
 err_exit:
 	return AqErrToStatus(err);
@@ -632,7 +657,6 @@ err_exit:
  */
 VOID AqNicDown(PAQ_ADAPTER Adapter, NDIS_STATUS SendStatus, BOOLEAN LinkDown)
 {
-	const struct aq_hw_ops *ops = Adapter->HwOps;
 	struct aq_hw_s *hw = &Adapter->Hw;
 	BOOLEAN wasUp = Adapter->HwUp;
 	ULONG i;
@@ -651,13 +675,8 @@ VOID AqNicDown(PAQ_ADAPTER Adapter, NDIS_STATUS SendStatus, BOOLEAN LinkDown)
 	/* Wait for an interrupt DPC that is in progress. */
 	KeFlushQueuedDpcs();
 
-	if (wasUp && !AqIsRemoved(Adapter)) {
-		/* aq_vec_stop */
-		ops->hw_ring_tx_stop(hw, &Adapter->TxRing);
-		for (i = 0; i < Adapter->RxQueues; i++)
-			ops->hw_ring_rx_stop(hw, &Adapter->Rx[i].Ring);
-		ops->hw_stop(hw);
-	}
+	if (wasUp && !AqIsRemoved(Adapter))
+		AqChipStop(Adapter);
 
 	AqTxAbort(Adapter, SendStatus);
 	for (i = 0; i < Adapter->RxQueues; i++)

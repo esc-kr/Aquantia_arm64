@@ -122,9 +122,18 @@ static VOID AqDpc(PAQ_ADAPTER Adapter, ULONG Message,
 		  PNDIS_RECEIVE_THROTTLE_PARAMETERS Throttle)
 {
 	ULONG budget = AQ_RX_DPC_BUDGET;
-	BOOLEAN repeat = (BOOLEAN)(Throttle == NULL);
 	BOOLEAN more = FALSE;
+	BOOLEAN repeat;
 	ULONG i;
+
+	/*
+	 * With no limit from NDIS, the DPC gives all frames to Windows, and
+	 * MoreNblsPending stays FALSE (Microsoft,
+	 * NDIS_RECEIVE_THROTTLE_PARAMETERS, the note for
+	 * NDIS_INDICATE_ALL_NBLS).
+	 */
+	repeat = (BOOLEAN)(!Throttle || Throttle->MaxNblsToIndicate ==
+						NDIS_INDICATE_ALL_NBLS);
 
 	if (Throttle && Throttle->MaxNblsToIndicate < budget)
 		budget = Throttle->MaxNblsToIndicate;
@@ -140,8 +149,8 @@ static VOID AqDpc(PAQ_ADAPTER Adapter, ULONG Message,
 		}
 	}
 
-	if (more && Throttle)
-		Throttle->MoreNblsPending = TRUE;
+	if (Throttle)
+		Throttle->MoreNblsPending = more;
 }
 
 static VOID AqInterruptDpc(NDIS_HANDLE MiniportInterruptContext,
