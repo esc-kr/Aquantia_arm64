@@ -1204,7 +1204,7 @@ static VOID AqResetWork(PVOID WorkItemContext, NDIS_HANDLE NdisIoWorkItemHandle)
 		aq_utils_obj_clear(&adapter->Hw.flags, AQ_HW_FLAG_ERR_HW);
 		adapter->StartFailed = FALSE;
 		status = AqNicUp(adapter);
-		AqIndicateLinkState(adapter);
+		adapter->LinkStateDirty = TRUE;
 	}
 	KeReleaseMutex(&adapter->HwMutex, FALSE);
 
