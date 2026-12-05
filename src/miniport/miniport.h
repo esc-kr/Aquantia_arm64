@@ -197,9 +197,9 @@ typedef struct _AQ_TX_TARGET {
 
 /*
  * A frame in the PTP send ring that has no send timestamp yet. Nbl is
- * the list that goes back to Windows with the timestamp. It is NULL
- * when Windows has the list back, or when the frame is not the only
- * frame of its list.
+ * the list that waits for the timestamp. It is NULL when the wait of
+ * the list is over, or when the frame is not the first frame of its
+ * list.
  */
 typedef struct _AQ_PTP_WAIT {
 	PNET_BUFFER_LIST Nbl;
