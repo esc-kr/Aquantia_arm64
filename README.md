@@ -8,7 +8,7 @@ The driver is a port of the Linux `atlantic` driver to an NDIS 6.86 miniport dri
 
 The driver is **not complete** and was never run on hardware.
 
-Step 1 of the plan is written: link, send and receive for Atlantic 1. It builds for ARM64 and x64 in the GitHub Actions workflow `build`, and no more than that is proven.
+Steps 1 and 2 of the plan are written: link, send and receive for Atlantic 1 and Atlantic 2. The driver builds for ARM64 and x64 in the GitHub Actions workflow `build`, and no more than that is proven.
 
 - The plan, with all that is left: [docs/PLAN.md](docs/PLAN.md)
 - The first test on hardware: [docs/HARDWARE-TEST.md](docs/HARDWARE-TEST.md)
@@ -21,7 +21,7 @@ Step 1 of the plan is written: link, send and receive for Atlantic 1. It builds 
 |---|---|
 | `src/hw` | The chip code. `tools/port.py` makes it from the Linux driver at a pinned commit; do not change it by hand |
 | `src/miniport` | The Windows code, written by hand |
-| `tools` | `port.py` and its rules, `port_spec.py` |
+| `tools` | `port.py` and its rules, `port_spec.py`; `layout_check.py` |
 
 The workflow `build` gives an unsigned driver package for each platform as an artifact.
 

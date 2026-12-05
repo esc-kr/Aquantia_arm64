@@ -73,6 +73,10 @@
     <ClCompile Include="hw\hw_atl_utils_fw2x.c" />
     <ClCompile Include="hw\hw_atl_b0.c" />
     <ClCompile Include="hw\hw_atl_llh.c" />
+    <ClCompile Include="hw\hw_atl2_utils.c" />
+    <ClCompile Include="hw\hw_atl2_utils_fw.c" />
+    <ClCompile Include="hw\hw_atl2.c" />
+    <ClCompile Include="hw\hw_atl2_llh.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="miniport\miniport.h" />
@@ -83,6 +87,11 @@
     <ClInclude Include="hw\hw_atl_llh_internal.h" />
     <ClInclude Include="hw\hw_atl_b0.h" />
     <ClInclude Include="hw\hw_atl_b0_internal.h" />
+    <ClInclude Include="hw\hw_atl2.h" />
+    <ClInclude Include="hw\hw_atl2_internal.h" />
+    <ClInclude Include="hw\hw_atl2_utils.h" />
+    <ClInclude Include="hw\hw_atl2_llh.h" />
+    <ClInclude Include="hw\hw_atl2_llh_internal.h" />
   </ItemGroup>
   <ItemGroup>
     <Inf Include="atlantic.inx" />

@@ -2,7 +2,7 @@
 
 Words in bold are defined in [GLOSSARY.md](../GLOSSARY.md).
 
-The **Port** is **Build-proven** only. It was never run on an adapter. This procedure is the way from **Build-proven** to **Complete** for the **Minimum data path** on **Atlantic 1**.
+The **Port** is **Build-proven** only. It was never run on an adapter. This procedure is the way from **Build-proven** to **Complete** for the **Minimum data path** on **Atlantic 1** and on **Atlantic 2**.
 
 Do each step in order. Stop at the first step that fails, and record what the table at the end asks for.
 
@@ -111,7 +111,7 @@ Do each of these while `iperf3` runs, then make sure that traffic moves again:
 
 A device ID comes into the install file only after a test on that real device ([PLAN.md](PLAN.md), "Decisions", row "Device list"). For the test itself:
 
-1. Make sure that the ID is in the table `hw_atl_boards` of `src/hw/aq_pci_func.c`. For an ID that is not there, `AqInitializeEx` fails.
+1. Make sure that the ID is in the table `hw_atl_boards` of `src/hw/aq_pci_func.c`. For an ID that is not there, `AqInitializeEx` fails. The table has the **Atlantic 1** chips of revision B0 and B1, and the 8 **Atlantic 2** IDs (for example `DEV_04C0`, AQC113).
 2. Add one line for the ID to `[Devices.NT$ARCH$.10.0...16299]` in `src/atlantic.inx`, on a branch.
 3. Push the branch. The workflow `build` makes a new package.
 
@@ -134,6 +134,7 @@ Look at these first when a step fails.
 |---|---|---|
 | Interrupt type (line, MSI or MSI-X) | `AqIrqType` in `src/miniport/adapter.c` | The chip needs a different mode for each type, and NDIS reports only "message based". The driver reads the type from the PCI capabilities. A wrong type gives no interrupts: link comes up and no frame moves |
 | Firmware interface | `hw_atl_utils_initfw` in `src/hw/hw_atl_utils.c` | The firmware version selects the 1.x or the 2.x interface. One adapter runs only one of them |
+| **Atlantic 2** | `src/hw/hw_atl2*.c` | A different reset, a different firmware interface, and receive filters that go through the action resolver table of the chip. A test on **Atlantic 1** proves none of them |
 | Frame length | `AqReceive` in `src/miniport/receive.c` | The driver gives Windows the length that the **Hardware layer** reports. Compare the length of a received frame with the length that the link partner sent |
 | Receive with few free buffers | `AqReceive`, flag `NDIS_RECEIVE_FLAGS_RESOURCES` | It occurs only under load |
 | ARM64 | All files | The ARM64 build is compiled and linked in GitHub Actions. No ARM64 code was run |

@@ -39,6 +39,8 @@ typedef __int64 s64;
 typedef unsigned __int64 uint64_t;
 
 typedef u16 __le16;
+typedef u32 __le32;
+typedef u64 __le64;
 typedef u32 __be32;
 typedef u64 dma_addr_t;
 
@@ -52,6 +54,20 @@ typedef _Bool bool;
 #define U64_MAX 0xFFFFFFFFFFFFFFFFULL
 
 #define ETH_ALEN 6
+#define ETH_P_8021Q 0x8100
+#define ETH_P_8021AD 0x88A8
+
+/*
+ * Build checks. The Linux macro BUILD_BUG_ON_MSG stops the build when the
+ * condition is true. Here an array with a negative size does that. The
+ * second macro has the value 0, for use in an expression.
+ */
+
+#define BUILD_BUG_ON_MSG(cond, msg) ((void)sizeof(char[(cond) ? -1 : 1]))
+#define AQ_BUILD_BUG_ON_ZERO(cond) (sizeof(char[(cond) ? -1 : 1]) - 1U)
+
+/* A check outside of a function: the build stops when cond is false. */
+#define AQ_STATIC_ASSERT(cond) C_ASSERT(cond)
 
 /* Small helpers */
 
@@ -64,6 +80,16 @@ typedef _Bool bool;
 #define unlikely(x) (x)
 #define le16_to_cpu(x) (x)
 #define __swab32(x) RtlUlongByteSwap(x)
+
+/* The number of bits that are set in a byte. */
+static __inline unsigned int hweight8(u8 value)
+{
+	unsigned int count = 0U;
+
+	for (; value; value >>= 1)
+		count += value & 1U;
+	return count;
+}
 
 static __inline void ether_addr_copy(u8 *dst, const u8 *src)
 {
@@ -293,7 +319,16 @@ static __inline void get_random_bytes(void *buf, size_t len)
 	DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_ERROR_LEVEL, __VA_ARGS__)
 #define pr_info(...) \
 	DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_INFO_LEVEL, __VA_ARGS__)
+#define pr_debug(...) \
+	DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, __VA_ARGS__)
 #define KERN_INFO ""
 #define printk(...) pr_info(__VA_ARGS__)
+
+/* Upstream uses WARN only as a statement, with one text and no values. */
+#define WARN(cond, text) \
+	do { \
+		if (cond) \
+			pr_err("atlantic: warning: %s\n", text); \
+	} while (0)
 
 #endif /* AQ_COMPAT_H */

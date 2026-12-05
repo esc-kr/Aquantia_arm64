@@ -181,6 +181,12 @@ static __inline BOOLEAN AqIsRemoved(PAQ_ADAPTER Adapter)
 		aq_utils_obj_test(&Adapter->Hw.flags, AQ_HW_FLAG_ERR_UNPLUG));
 }
 
+/* Valid after the Hardware layer started the firmware (AqHwPrepare). */
+static __inline BOOLEAN AqIsAtlantic2(PAQ_ADAPTER Adapter)
+{
+	return (BOOLEAN)ATL_HW_IS_CHIP_FEATURE(&Adapter->Hw, ANTIGUA);
+}
+
 static __inline VOID AqLock(PNDIS_SPIN_LOCK Lock, BOOLEAN AtDispatch)
 {
 	if (AtDispatch) {

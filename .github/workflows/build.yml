@@ -2,6 +2,7 @@
 #
 # The proof builds of the Port ("Build-proven" in GLOSSARY.md):
 #   - the Hardware layer is equal to what tools/port.py makes from Upstream
+#   - the structures that the firmware reads and writes have the Linux layout
 #   - the driver builds for ARM64 and for x64 with zero warnings
 #   - the INF passes InfVerif
 
@@ -29,6 +30,11 @@ jobs:
 
       - name: Compare src/hw with the text made from Upstream
         run: python3 tools/port.py check
+
+      - name: Compare the firmware structures with their Linux layout
+        run: |
+          clang --version
+          python3 tools/layout_check.py
 
   driver:
     name: Driver ${{ matrix.platform }}

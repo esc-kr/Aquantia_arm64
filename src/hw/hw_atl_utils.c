@@ -19,6 +19,19 @@
 #include "hw_atl_llh.h"
 #include "hw_atl_llh_internal.h"
 
+/*
+ * The Port: these structures must have the layout that Linux gives them,
+ * because the firmware of the adapter reads and writes them. The numbers
+ * are from the Upstream header on Linux (tools/layout_check.py). The build
+ * stops if the Microsoft compiler gives a different size or offset.
+ */
+AQ_STATIC_ASSERT(sizeof(struct hw_atl_utils_mbox_header) == 12);
+AQ_STATIC_ASSERT(sizeof(struct hw_atl_stats_s) == 60);
+AQ_STATIC_ASSERT(sizeof(struct hw_atl_utils_mbox) == 372);
+AQ_STATIC_ASSERT(offsetof(struct hw_atl_utils_mbox, info) == 72);
+AQ_STATIC_ASSERT(sizeof(struct hw_atl_utils_fw_rpc) == 88);
+AQ_STATIC_ASSERT(sizeof(struct hw_atl_utils_settings) == 156);
+
 /* Upstream: hw_atl/hw_atl_utils.c:20-65 */
 #define HW_ATL_UCP_0X370_REG    0x0370U
 

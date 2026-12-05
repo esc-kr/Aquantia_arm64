@@ -22,9 +22,10 @@ The result: the old files were not kept. Step 1 replaced them.
 
 | Fact | Source |
 |---|---|
-| Step 1 is written: the **Hardware layer** and the **Miniport layer** of the **Minimum data path** on **Atlantic 1** | `src/hw`, `src/miniport` |
-| Step 1 is **Build-proven**: the driver builds for ARM64 and x64 with zero warnings, and the INF passes InfVerif | Workflow `build`, jobs "Driver ARM64" and "Driver x64" |
+| Steps 1 and 2 are written: the **Hardware layer** and the **Miniport layer** of the **Minimum data path** on **Atlantic 1** and **Atlantic 2** | `src/hw`, `src/miniport` |
+| Steps 1 and 2 are **Build-proven**: the driver builds for ARM64 and x64 with zero warnings, and the INF passes InfVerif | Workflow `build`, jobs "Driver ARM64" and "Driver x64" |
 | `src/hw` is equal to the text that `tools/port.py` makes from **Upstream** | Workflow `build`, job "Hardware layer equals Upstream" |
+| The structures that the firmware reads and writes have the Linux layout: 65 structures with 378 bit-fields, for ARM64 and x64 | The same job, step "Compare the firmware structures with their Linux layout" (`tools/layout_check.py`); the `AQ_STATIC_ASSERT` lines of `src/hw`, which the Microsoft compiler checks |
 | The driver was never run. No ARM64 code was run | [HARDWARE-TEST.md](HARDWARE-TEST.md) is the next action |
 
 ## Decisions
@@ -48,6 +49,7 @@ The result: the old files were not kept. Step 1 replaced them.
 .github/workflows/build.yml     compares src/hw with Upstream, builds ARM64 + x64, runs InfVerif
 tools/port.py                   makes src/hw from Upstream at the pinned commit
 tools/port_spec.py              the parts of Upstream that the Port takes, and each change with its reason
+tools/layout_check.py           proves with clang that the firmware structures have the Linux layout
 src/atlantic.vcxproj            WDK project, NDIS 6.86 miniport
 src/atlantic.inx                install file
 src/miniport/                   Miniport layer (knows Windows), written by hand
@@ -68,7 +70,10 @@ src/hw/                         Hardware layer (knows the chip, calls no NDIS fu
     hw_atl_utils.c/.h           reset, firmware 1.x, MAC address, statistics
     hw_atl_utils_fw2x.c         firmware 2.x, 3.x, 4.x
     hw_atl_b0.c/.h              Atlantic 1 data path
-    hw_atl2*.c                  Atlantic 2 (step 2)
+    hw_atl2_llh.c/.h            Atlantic 2 register fields
+    hw_atl2_utils.c/.h          Atlantic 2 reset, and the structures of its firmware interface
+    hw_atl2_utils_fw.c          Atlantic 2 firmware: link, MAC address, statistics
+    hw_atl2.c/.h                Atlantic 2 data path; it uses the ring functions of hw_atl_b0.c
 docs/HARDWARE-TEST.md           the procedure for the first test day
 ```
 
@@ -130,7 +135,26 @@ Exit: **Build-proven**.
 | Chip | `hw_atl2_hw_reset` (`hw_atl2.c:137`), `_hw_qos_set` (`:240`), `_hw_init_tx_path` (`:440`), `_hw_init_new_rx_filters` (`:476`), `_hw_init_rx_path` (`:595`), `_hw_mac_addr_set` (`:647`), `_hw_init` (`:676`), ring init (`:733`, `:745`), `_hw_packet_filter_set` (`:759`), `_hw_multicast_list_set` (`:769`), `_hw_interrupt_moderation_set` (`:812`), `_hw_stop` (`:904`) |
 | Selection | The **Miniport layer** selects the Atlantic 1 or Atlantic 2 operations by device ID, as `aq_pci_func.c:59-92` does |
 
+**Miniport layer**: the memory for the private data of the Atlantic 2 **Hardware layer** (`aq_hw_caps_s.priv_data_len`), and the total byte counters as **Upstream** makes them (`aq_nic.c:1092`). All other entry points are those of step 1.
+
+Three calls of **Upstream** that step 1 did not have are in this step, for both generations. A review of step 2 found them:
+
+| Call | **Upstream** | Why |
+|---|---|---|
+| `hw_tc_rate_limit_set` at each link-up | `aq_nic.c:214`; `hw_atl_b0.c:332`, `hw_atl2.c:325` | No other function writes the weight and the credit of the traffic class in the send scheduler of the chip |
+| `set_downshift` with 0 after the chip reset | `aq_nic.c:434`; `hw_atl_utils_fw2x.c:612`, `hw_atl2_utils_fw.c:687` | **Upstream** sets its default (no downshift) at each start |
+| `set_media_detect` with "off" after the chip reset | `aq_nic.c:435`; `hw_atl_utils_fw2x.c:633` | The same, for media detect |
+
 Exit: **Build-proven** with both generations.
+
+### Not in step 2
+
+| Item | State | When |
+|---|---|---|
+| PTP on Atlantic 2 | `tools/port_spec.py` removes the PTP clock start from `hw_atl2_hw_reset` and the PTP ring branch from the two ring init functions | Step 5 |
+| Receive filters of Atlantic 2 for one protocol, address or VLAN (`hw_atl2_hw_fl2_set`, `_fl3l4_set`, `_vlan_set`, `hw_atl2.c:1381-1596`) | Not in the **Port**. The same filters of Atlantic 1 are also not there | No step yet. See the missing checks |
+| An Atlantic 2 device ID in the install file | Not there: no Atlantic 2 adapter was tested. [HARDWARE-TEST.md](HARDWARE-TEST.md), "A different device ID", tells how to add one for a test | After the first test |
+| Byte counters for each frame type on Atlantic 2 | Not reported: the B0 firmware interface gives only the total (`aq_a2_fill_b0_stats` in `src/hw/hw_atl2_utils_fw.c`) | No step |
 
 ## Step 3: Offloads, jumbo frames, RSS
 
@@ -169,6 +193,8 @@ The procedure, with the commands, is [HARDWARE-TEST.md](HARDWARE-TEST.md): prepa
 | A call of `NdisMPauseComplete` before `MiniportPause` returns | A different processor can complete the pause between the last count of `AqPause` and its `return NDIS_STATUS_PENDING` (`src/miniport/adapter.c`). Microsoft's page for `NdisMPauseComplete` does not say if this is permitted |
 | The firmware version of a real adapter | It selects the firmware 1.x or the 2.x interface; the first test runs only one of them |
 | If the port of the ARM64 test machine carries PCIe | The adapter is a PCIe device behind Thunderbolt or USB4 |
+| If Windows has an interface for the receive filters of **Upstream** (`aq_filters.c`: a filter for one protocol, address or VLAN, which Linux sets with `ethtool`) | **Parity** has each feature that Windows can use. No step has these filters, and no search was made |
+| A run on an **Atlantic 2** adapter | Its reset, its firmware interface and its receive filters are different code from **Atlantic 1** |
 | A text search of Microsoft's network driver docs for MACsec | Only the page names were searched (0 of 2,469 have "macsec") |
 | Marvell's download page | It returned HTTP 403. The Microsoft Update Catalog has no ARM64 Marvell AQtion driver in the first result page of the `DEV_00B1` and `DEV_04C0` searches (38 AMD64, 12 x86) |
 | Attestation signing for ARM64 | Needed only for a later release with Secure Boot on |
