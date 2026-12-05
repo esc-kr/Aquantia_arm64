@@ -117,6 +117,17 @@ Then switch them on one at a time, and do the traffic test after each one:
 
 The debug output of the driver has one line with the number of interrupt messages and the number of receive queues. Record it.
 
+### Flow control and wake-on-LAN
+
+Step 4 of the plan added these. Do these tests after the traffic test passes.
+
+| Function | State after the install | Test |
+|---|---|---|
+| Flow control | On in the two directions. Off: `Set-NetAdapterAdvancedProperty -Name NAME -RegistryKeyword '*FlowControl' -RegistryValue 0` | If the link does not come up, or traffic stops under load, set the value 0 and test again. With the value 3, record the flow control state that the link partner shows for its port |
+| Wake on a magic packet | On. `Get-NetAdapterPowerManagement -Name NAME` shows the setting | `powercfg /devicequery wake_armed` must list the adapter. Put the test machine to sleep. Send a magic packet with the address of the adapter from the link partner: the machine must wake, and `powercfg /lastwake` must name the adapter. Then do the traffic test again |
+| Sleep and wake with no wake mode | Set `*WakeOnMagicPacket` to 0 with `Set-NetAdapterAdvancedProperty` | Put the test machine to sleep and wake it with the keyboard. The link must come back, and traffic must move |
+| Sleep on disconnect | Off. On: `Set-NetAdapterAdvancedProperty -Name NAME -RegistryKeyword '*DeviceSleepOnDisconnect' -RegistryValue 1` | Do this test last. Remove the cable, wait one minute, and connect the cable: the link must come back. If it does not, disable and enable the adapter in Device Manager, and set the value 0 |
+
 ## 7. Stop and start
 
 Do each of these while `iperf3` runs, then make sure that traffic moves again:
@@ -157,6 +168,8 @@ Look at these first when a step fails.
 | Headers of a large send frame | `AqTxLsoHeaders` in `src/miniport/send.c` | The driver changes four header fields to the values of Linux ([PLAN.md](PLAN.md), "The headers of a large send frame"). A wrong field gives frames that the link partner drops |
 | RSS hash of the chip | `src/miniport/rss.c` | The driver does not give the hash value to Windows, because no source proves that it is the hash of Microsoft's definition. A test must compare the two before that changes |
 | Interrupt type (line, MSI or MSI-X) | `AqIrqType` in `src/miniport/adapter.c` | The chip needs a different mode for each type, and NDIS reports only "message based". The driver reads the type from the PCI capabilities. A wrong type gives no interrupts: link comes up and no frame moves |
+| Wake from D3 | `AqSetPower` in `src/miniport/power.c` | The firmware gets the wake modes, and NDIS arms the bus. No source proves that the bus of the test machine carries the wake signal, or that D3 is a state from which this adapter can wake that machine |
+| Pause frame directions | `AqPauseFunctions` in `src/miniport/link.c` | The driver names the two directions as **Upstream** names them for Linux. A capture on the link partner must show which pause frames the adapter sends |
 | Firmware interface | `hw_atl_utils_initfw` in `src/hw/hw_atl_utils.c` | The firmware version selects the 1.x or the 2.x interface. One adapter runs only one of them |
 | **Atlantic 2** | `src/hw/hw_atl2*.c` | A different reset, a different firmware interface, and receive filters that go through the action resolver table of the chip. A test on **Atlantic 1** proves none of them |
 | Frame length | `AqReceive` in `src/miniport/receive.c` | The driver gives Windows the length that the **Hardware layer** reports. Compare the length of a received frame with the length that the link partner sent |

@@ -164,6 +164,15 @@ static __inline void ether_addr_copy(u8 *dst, const u8 *src)
 #define NETIF_F_GSO_PARTIAL (1ULL << 12)
 #define NETIF_F_HW_TC (1ULL << 13)
 
+/*
+ * The wake modes of Linux that Upstream uses, with the Linux values
+ * (include/uapi/linux/ethtool.h). The Miniport layer sets them in
+ * aq_nic_cfg_s.wol.
+ */
+
+#define WAKE_PHY (1 << 0)
+#define WAKE_MAGIC (1 << 5)
+
 /* Atomic flags */
 
 typedef struct {

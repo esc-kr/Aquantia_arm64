@@ -404,7 +404,8 @@ static VOID AqCfgStart(PAQ_ADAPTER Adapter, const struct aq_hw_caps_s *Caps)
 	cfg->rx_itr = 0;
 	cfg->is_rss = Adapter->RxQueues > 1U;
 	cfg->num_rss_queues = Adapter->RxQueues;
-	cfg->fc.req = AQ_NIC_FC_OFF;
+	cfg->fc.req = (enum aq_fc_mode)Adapter->FlowControlKeyword;
+	/* OID_PM_PARAMETERS gives the wake modes before a low power state. */
 	cfg->wol = 0U;
 	cfg->mtu = Adapter->MaxFrame;
 	cfg->link_speed_msk = AQ_CFG_SPEED_MSK & (u32)Caps->link_speed_msk;
@@ -717,14 +718,7 @@ static NDIS_STATUS AqSetGeneralAttributes(PAQ_ADAPTER Adapter)
 	NDIS_RECEIVE_SCALE_CAPABILITIES rss;
 	NDIS_PM_CAPABILITIES pm;
 
-	/* No wake-on-LAN in step 1 of the plan. */
-	NdisZeroMemory(&pm, sizeof(pm));
-	pm.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
-	pm.Header.Revision = NDIS_PM_CAPABILITIES_REVISION_2;
-	pm.Header.Size = NDIS_SIZEOF_NDIS_PM_CAPABILITIES_REVISION_2;
-	pm.MinMagicPacketWakeUp = NdisDeviceStateUnspecified;
-	pm.MinPatternWakeUp = NdisDeviceStateUnspecified;
-	pm.MinLinkChangeWakeUp = NdisDeviceStateUnspecified;
+	AqPowerCapabilities(Adapter, &pm);
 
 	NdisZeroMemory(&gen, sizeof(gen));
 	gen.Header.Type = NDIS_OBJECT_TYPE_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES;
@@ -781,7 +775,13 @@ static NDIS_STATUS AqSetGeneralAttributes(PAQ_ADAPTER Adapter)
 			NDIS_STATISTICS_DIRECTED_BYTES_RCV_SUPPORTED |
 			NDIS_STATISTICS_MULTICAST_BYTES_RCV_SUPPORTED |
 			NDIS_STATISTICS_BROADCAST_BYTES_RCV_SUPPORTED;
-	gen.SupportedPauseFunctions = NdisPauseFunctionsUnsupported;
+	/*
+	 * The firmware 1.x interface has no flow control functions, and the
+	 * link then has no pause frames (link.c, AqUpdateLink).
+	 */
+	gen.SupportedPauseFunctions = Adapter->FwOps->get_flow_control ?
+		NdisPauseFunctionsSendAndReceive :
+		NdisPauseFunctionsUnsupported;
 	gen.AutoNegotiationFlags =
 		NDIS_LINK_STATE_XMIT_LINK_SPEED_AUTO_NEGOTIATED |
 		NDIS_LINK_STATE_RCV_LINK_SPEED_AUTO_NEGOTIATED |

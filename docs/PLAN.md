@@ -24,7 +24,8 @@ The result: the old files were not kept. Step 1 replaced them.
 |---|---|
 | Steps 1 and 2 are written: the **Hardware layer** and the **Miniport layer** of the **Minimum data path** on **Atlantic 1** and **Atlantic 2** | `src/hw`, `src/miniport` |
 | Step 3 is written: checksum offload, large send, jumbo frames and RSS | `src/miniport/offload.c`, `rss.c`, `send.c`, `receive.c`, `interrupt.c`; `src/atlantic.inx` |
-| Steps 1 to 3 are **Build-proven**: the driver builds for ARM64 and x64 with zero warnings, and the INF passes InfVerif | Workflow `build`, jobs "Driver ARM64" and "Driver x64" |
+| Step 4 is written: wake-on-LAN, flow control and `OID_GEN_LINK_PARAMETERS` | `src/miniport/power.c`, `link.c`; `src/hw` (10 more functions of **Upstream**); `src/atlantic.inx` |
+| Steps 1 to 4 are **Build-proven**: the driver builds for ARM64 and x64 with zero warnings, and the INF passes InfVerif | Workflow `build`, jobs "Driver ARM64" and "Driver x64" |
 | `src/hw` is equal to the text that `tools/port.py` makes from **Upstream** | Workflow `build`, job "Hardware layer equals Upstream" |
 | The structures that the firmware reads and writes have the Linux layout: 65 structures with 378 bit-fields, for ARM64 and x64 | The same job, step "Compare the firmware structures with their Linux layout" (`tools/layout_check.py`); the `AQ_STATIC_ASSERT` lines of `src/hw`, which the Microsoft compiler checks |
 | The driver was never run. No ARM64 code was run | [HARDWARE-TEST.md](HARDWARE-TEST.md) is the next action |
@@ -64,6 +65,7 @@ src/miniport/                   Miniport layer (knows Windows), written by hand
     link.c                      link state to Windows, service timer
     offload.c                   settings of the registry, offload capabilities and offload OIDs
     rss.c                       RSS capabilities and the RSS OID
+    power.c                     power states, wake-on-LAN capabilities and OIDs
 src/hw/                         Hardware layer (knows the chip, calls no NDIS function)
     aq_compat.h                 written by hand: the Linux names that the Upstream text uses
     aq_hw.h                     the one interface between the two layers
@@ -208,10 +210,43 @@ The Linux lines are those of the tree at the pinned commit.
 
 ## Step 4: Wake-on-LAN and flow control
 
+The **Hardware layer** gets 10 more functions of **Upstream** by rule (`tools/port_spec.py`), and the firmware tables get their `set_power`, `set_flow_control` and `get_flow_control` entries of **Upstream** again. The **Miniport layer** gets `power.c`.
+
 | Feature | **Upstream** | Windows side |
 |---|---|---|
-| Wake-on-LAN | `aq_fw1x_set_wake_magic` (`hw_atl_utils.c:967`), `aq_fw1x_set_power` (`:1010`), `aq_fw2x_set_wol` (`hw_atl_utils_fw2x.c:358`), `aq_fw2x_set_power` (`:403`) | Power management capabilities and OIDs |
-| Flow control | `hw_atl_b0_set_fc` (`hw_atl_b0.c:130`), `aq_fw2x_set_flow_control` (`hw_atl_utils_fw2x.c:525`) | Flow control setting in the INF |
+| Wake on a magic packet (`WAKE_MAGIC`) | `aq_fw1x_set_wake_magic` (`hw_atl_utils.c:967`), `aq_fw1x_set_power` (`:1010`), `aq_fw2x_set_wol` (`hw_atl_utils_fw2x.c:358`), `aq_fw2x_set_power` (`:403`), `aq_a2_fw_set_wol_params` (`hw_atl2_utils_fw.c:469`), `aq_a2_fw_set_power` (`:495`) | The capability in `NDIS_PM_CAPABILITIES` (`AqPowerCapabilities` in `power.c`); keyword `*WakeOnMagicPacket` |
+| Wake when the link comes up (`WAKE_PHY`) | The same functions. `aq_fw1x_set_power` reads only `WAKE_MAGIC` | Wake on media connect, which Windows uses for "D3 on disconnect" (Microsoft, "Low Power on Media Disconnect"). Not offered with the firmware 1.x interface. Keyword `*DeviceSleepOnDisconnect` |
+| Flow control | `aq_nic_update_link_status` (`aq_nic.c:164`), `hw_atl_b0_set_fc` (`hw_atl_b0.c:130`), `aq_fw2x_set_flow_control` (`hw_atl_utils_fw2x.c:525`), `aq_fw2x_get_flow_control` (`:537`), `aq_a2_fw_set_flow_control` (`hw_atl2_utils_fw.c:555`), `aq_a2_fw_get_flow_control` (`:568`) | Keyword `*FlowControl`; the pause functions in the link state (`link.c`) |
+| Speed, duplex and pause frames while the adapter runs | `aq_nic_set_link_ksettings` (`aq_nic.c:1312`), `aq_ethtool_set_pauseparam` (`aq_ethtool.c:792`) | `OID_GEN_LINK_PARAMETERS` (`AqOidLinkParameters` in `link.c`) |
+
+### The power states
+
+| Event | **Upstream** | **Port** |
+|---|---|---|
+| The wake modes | One setting, `cfg->wol`, which `ethtool` changes (`aq_ethtool.c:633`). The default is `WAKE_MAGIC` (`AQ_CFG_WOL_MODES`) | Windows gives them with `OID_PM_PARAMETERS` before each low power state (Microsoft, "Low Power for Wake on LAN"). NDIS reads the keywords of the INF, not the driver (`AqOidPmParameters`) |
+| To a low power state | `aq_suspend_common` (`aq_pci_func.c:379`): `aq_nic_stop`, `aq_nic_deinit` with `link_down` = no wake mode, `aq_nic_set_power` (`aq_nic.c:1454`) | `AqSetPower`: `AqNicDown` with `LinkDown` = no wake mode, then `set_power` of the firmware table |
+| To D0 | `atl_resume_common` (`aq_pci_func.c:400`): `aq_nic_init`, `aq_nic_start` | `AqSetPower`: `AqNicUp`, which starts with a reset of the chip |
+| The wake signal of the bus | `device_set_wakeup_enable` (`aq_ethtool.c:648`) | NDIS sends `IRP_MN_WAIT_WAKE` to the bus driver (the same Microsoft page, step 4) |
+
+### Differences from Upstream in step 4
+
+| Item | **Upstream** | **Port** |
+|---|---|---|
+| Wake after a shutdown of the computer | `aq_nic_shutdown` (`aq_nic.c:1530`) gives the wake modes to the firmware, and `aq_pci_shutdown` (`aq_pci_func.c:364`) arms the bus | `AqShutdownEx` stops the chip only. No page of Microsoft that was read says that NDIS gives wake settings before a shutdown |
+| `*DeviceSleepOnDisconnect` | No such function: `WAKE_PHY` is a wake mode for the sleep of the computer | The default in the INF is 0. Microsoft's default is 1. With 1, Windows puts the adapter in D3 when the cable is removed, and only the wake signal brings it back |
+| `*FlowControl` | `fc.req` has the directions that the driver asks for, and the firmware negotiates the result | The values 0 to 3. The value 4 of Microsoft, "Auto Negotiation", is not in the INF |
+| The pause functions that the link state reports | `fc.cur`, which each read of the link state changes | The value that the chip got at the last change of the speed (`hw_set_fc` is called only then, as **Upstream**) |
+| The auto-negotiation flags of `OID_GEN_LINK_PARAMETERS` | One switch for speed and duplex | A request must set all three flags for speed and duplex, or none. A different request gets `NDIS_STATUS_NOT_SUPPORTED` |
+| Flow control with the firmware 1.x interface | No `set_flow_control` and no `get_flow_control`: the result is always "off" after the link comes up | The same. The driver reports "pause frames not supported" |
+
+### Not in step 4
+
+| Item | State | When |
+|---|---|---|
+| Energy-efficient Ethernet (`set_eee_rate`, `get_eee_rate`; Windows has the keyword `*EEE`) | The rules remove these operations from the firmware tables | No step |
+| Wake in the S0 low power idle state (`*ModernStandbyWoLMagicPacket`) | Not in the INF. Microsoft's default is 0 | No step |
+| Wake patterns, ARP offload and NS offload in a low power state | **Upstream** has none: `AQ_NIC_WOL_MODES` is `WAKE_MAGIC` and `WAKE_PHY` | Not in **Parity** |
+| The reason of a wake (`NDIS_STATUS_PM_WAKE_REASON`) | The driver does not report the capability. **Upstream** reads no wake reason | Not in **Parity** |
 
 ## Step 5: PTP
 
@@ -238,6 +273,9 @@ The procedure, with the commands, is [HARDWARE-TEST.md](HARDWARE-TEST.md): prepa
 | The descriptor that has the checksum result of a frame in more than one buffer | No source says it, so the driver reports no checksum result for such a frame |
 | Large send and checksum on the chip with the headers that the driver makes | The header changes come from the Linux and Microsoft sources, not from a test. The first test must send large frames on IPv4 and IPv6 and capture them on the other machine |
 | IP options and IPv6 extension headers with the offloads of the chip | The driver tells Windows that it cannot do these. Microsoft's page for large send version 2 lists them as necessary for that offload |
+| A wake of a real computer | The firmware must keep the link and make the wake signal while the adapter is in D3, and the bus of the machine must carry the signal. The driver reports D3 as the lowest state for a wake (`AqPowerCapabilities` in `src/miniport/power.c`); Microsoft's page for "D3 on disconnect" says that this value must agree with `DeviceWake` of the bus driver, and no machine was read |
+| The directions of `AQ_NIC_FC_RX` and `AQ_NIC_FC_TX` | **Upstream** gives them to Linux as `rx_pause` and `tx_pause` (`aq_ethtool.c:780`), and the driver gives them to Windows as "receive" and "send". In the chip, `AQ_NIC_FC_RX` switches `rpb_rx_xoff_en_per_tc` (`hw_atl_b0.c:130`). No test with a capture proved which pause frames the adapter sends and obeys |
+| What the firmware does with a new flow control or speed setting while the link is up | `OID_GEN_LINK_PARAMETERS` calls `set_flow_control` and `set_link_speed` as **Upstream** does. No source says if the link starts a new negotiation |
 | A call of `NdisMPauseComplete` before `MiniportPause` returns | A different processor can complete the pause between the last count of `AqPause` and its `return NDIS_STATUS_PENDING` (`src/miniport/adapter.c`). Microsoft's page for `NdisMPauseComplete` does not say if this is permitted |
 | The firmware version of a real adapter | It selects the firmware 1.x or the 2.x interface; the first test runs only one of them |
 | If the port of the ARM64 test machine carries PCIe | The adapter is a PCIe device behind Thunderbolt or USB4 |
