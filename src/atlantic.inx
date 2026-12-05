@@ -1,0 +1,97 @@
+; SPDX-License-Identifier: GPL-2.0-only
+;
+; atlantic.inx: the install file of the Port.
+;
+; The build changes $ARCH$ to the processor architecture and sets the
+; date and the version of DriverVer.
+;
+; The device list has only one entry, and that entry is NOT TESTED ON
+; HARDWARE. A device ID comes into this file after a test on that real
+; device (docs/PLAN.md, "Device list"). The entry below is here so that
+; the first test on hardware can install the driver.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Net
+ClassGUID   = {4d36e972-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+CatalogFile = atlantic.cat
+DriverVer   =
+PnpLockdown = 1
+
+[Manufacturer]
+%ManufacturerName% = Devices, NT$ARCH$.10.0...16299
+
+[Devices.NT$ARCH$.10.0...16299]
+; AQC100. Not tested on hardware.
+%Aqc100.Name% = Atlantic.ndi, PCI\VEN_1D6A&DEV_00B1
+
+[Atlantic.ndi.NT]
+; NCF_PHYSICAL | NCF_HAS_UI
+Characteristics     = 0x84
+; PCIBus
+BusType             = 5
+; IF_TYPE_ETHERNET_CSMACD
+*IfType             = 6
+; NdisMedium802_3
+*MediaType          = 0
+; NdisPhysicalMedium802_3
+*PhysicalMediaType  = 14
+*IfConnectorPresent = 1
+; NET_IF_CONNECTION_DEDICATED
+*ConnectionType     = 1
+; NET_IF_DIRECTION_SENDRECEIVE
+*DirectionType      = 0
+; NET_IF_ACCESS_BROADCAST
+*AccessType         = 2
+*HardwareLoopback   = 0
+AddReg              = Atlantic.Reg
+CopyFiles           = Atlantic.CopyFiles
+
+[Atlantic.ndi.NT.Services]
+; SPSVCINST_ASSOCSERVICE
+AddService = atlantic, 2, Atlantic.Service
+
+[Atlantic.ndi.NT.HW]
+AddReg = Atlantic.Msi.Reg
+
+; One message interrupt. Step 1 of the plan uses one vector of the chip.
+[Atlantic.Msi.Reg]
+HKR, "Interrupt Management", , 0x00000010
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", , 0x00000010
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", MSISupported, 0x00010001, 1
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", MessageNumberLimit, 0x00010001, 1
+
+[Atlantic.Reg]
+HKR, Ndi,            Service,    0, "atlantic"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[Atlantic.Service]
+DisplayName    = %ServiceName%
+; SERVICE_KERNEL_DRIVER
+ServiceType    = 1
+; SERVICE_DEMAND_START
+StartType      = 3
+; SERVICE_ERROR_NORMAL
+ErrorControl   = 1
+ServiceBinary  = %13%\atlantic.sys
+
+[Atlantic.CopyFiles]
+atlantic.sys
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+atlantic.sys = 1
+
+[DestinationDirs]
+Atlantic.CopyFiles = 13
+
+[Strings]
+ProviderName     = "Aquantia_arm64 project"
+ManufacturerName = "Aquantia_arm64 project"
+DiskName         = "AQtion atlantic port install disk"
+ServiceName      = "AQtion network adapter (atlantic port)"
+Aqc100.Name      = "AQtion AQC100 network adapter (atlantic port, not tested)"

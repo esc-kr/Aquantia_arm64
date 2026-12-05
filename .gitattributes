@@ -1,0 +1,12 @@
+# tools/port.py compares each file of src/hw byte for byte with the text
+# that it makes from Upstream. So the source files have LF line ends on
+# each machine, also on Windows.
+*.c    text eol=lf
+*.h    text eol=lf
+*.py   text eol=lf
+*.yml  text eol=lf
+*.md   text eol=lf
+
+# Windows tools read these.
+*.inx     text eol=crlf
+*.vcxproj text eol=crlf

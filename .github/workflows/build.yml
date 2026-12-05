@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# The proof builds of the Port ("Build-proven" in GLOSSARY.md):
+#   - the Hardware layer is equal to what tools/port.py makes from Upstream
+#   - the driver builds for ARM64 and for x64 with zero warnings
+#   - the INF passes InfVerif
+
+name: build
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hardware-layer:
+    name: Hardware layer equals Upstream
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Get the Upstream files at the pinned commit
+        run: python3 tools/port.py fetch
+
+      - name: Compare src/hw with the text made from Upstream
+        run: python3 tools/port.py check
+
+  driver:
+    name: Driver ${{ matrix.platform }}
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: x64
+            extra: ''
+          # ApiValidator.exe of WDK 10.0.26100 fails on an ARM64 image on
+          # this runner ("aitstatic is returned exit code 193"). The x64
+          # job runs ApiValidator on the same source files.
+          - platform: ARM64
+            extra: '/p:ApiValidator_Enable=false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # SkipPackageVerification switches off only the InfVerif task of
+      # the WDK build (WindowsDriver.common.targets, target InfVerif). On
+      # this runner that task cannot load its library ("Unable to load DLL
+      # 'x86\InfVerif.dll'"). The next step runs infverif.exe itself.
+      - name: Build
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) { throw 'MSBuild was not found.' }
+          & $msbuild src\atlantic.vcxproj /nologo /m /warnaserror `
+            /p:Configuration=Release /p:Platform=${{ matrix.platform }} /p:SignMode=Off `
+            /p:SkipPackageVerification=true ${{ matrix.extra }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: InfVerif
+        shell: pwsh
+        run: |
+          $inf = 'build\${{ matrix.platform }}\Release\atlantic\atlantic.inf'
+          if (-not (Test-Path $inf)) { throw "$inf was not found." }
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          $tool = Get-ChildItem "$kits\Tools", "$kits\bin" -Recurse -Filter infverif.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\' } |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $tool) { throw 'infverif.exe was not found.' }
+          $tool.FullName
+          & $tool.FullName /v /w $inf
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: List the output
+        shell: pwsh
+        run: Get-ChildItem 'build\${{ matrix.platform }}\Release' -Recurse -File | Select-Object FullName, Length
+
+      # The package is not signed. docs/HARDWARE-TEST.md tells how to
+      # sign it for a test.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: atlantic-${{ matrix.platform }}
+          path: |
+            build/${{ matrix.platform }}/Release/atlantic/
+            build/${{ matrix.platform }}/Release/atlantic.pdb
+          if-no-files-found: error
