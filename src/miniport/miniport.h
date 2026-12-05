@@ -257,6 +257,11 @@ typedef struct _AQ_ADAPTER {
 
 	/* RSS, as Windows set it with OID_GEN_RECEIVE_SCALE_PARAMETERS */
 	BOOLEAN RssOn;
+	ULONG RssHashTypes;	/* NDIS_HASH_*, the last request of Windows */
+	BOOLEAN RssHaveTable;	/* Windows gave a table */
+	u8 RssTable[AQ_CFG_RSS_INDIRECTION_TABLE_MAX];
+	PROCESSOR_NUMBER RssProcessors[AQ_MAX_QUEUES];
+	ULONG RssUsed;		/* processors in RssProcessors */
 
 	AQ_COUNTERS Counters;
 } AQ_ADAPTER, *PAQ_ADAPTER;
@@ -356,6 +361,7 @@ NDIS_STATUS AqOidOffloadEncapsulation(PAQ_ADAPTER Adapter, PVOID Buffer,
 
 /* rss.c */
 VOID AqRssStart(PAQ_ADAPTER Adapter);
+VOID AqRssHashTypes(PAQ_ADAPTER Adapter);
 BOOLEAN AqRssCapabilities(PAQ_ADAPTER Adapter,
 			  NDIS_RECEIVE_SCALE_CAPABILITIES *Capabilities);
 NDIS_STATUS AqOidRssParameters(PAQ_ADAPTER Adapter, PVOID Buffer, ULONG Length,

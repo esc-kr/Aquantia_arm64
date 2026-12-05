@@ -24,6 +24,13 @@
 
 #include "miniport.h"
 
+/* The warnings that aq_compat.h switches off for the Hardware layer. */
+#pragma warning(push)
+#pragma warning(disable: 4201 4214)
+#include "hw_atl2_llh.h"
+#include "hw_atl2_internal.h"
+#pragma warning(pop)
+
 /* The default key of Upstream: aq_nic.c:47. */
 static const u8 AqRssDefaultKey[AQ_CFG_RSS_HASHKEY_SIZE] = {
 	0x1e, 0xad, 0x71, 0x87, 0x65, 0xfc, 0x26, 0x7d,
@@ -77,6 +84,35 @@ BOOLEAN AqRssCapabilities(PAQ_ADAPTER Adapter,
 	return TRUE;
 }
 
+/*
+ * Atlantic 2 has a register for the frame types that get a hash, and
+ * hw_atl2_hw_init_rx_path sets all types, also UDP (hw_atl2.c:595 of
+ * Upstream). Windows names the types that it wants, and the adapter
+ * must not use RSS for a type that the last request did not name
+ * (Microsoft, OID_GEN_RECEIVE_SCALE_PARAMETERS). The bits have the
+ * names of Upstream; no other source tells their function.
+ *
+ * Upstream has no such register for Atlantic 1. HwMutex is held.
+ */
+VOID AqRssHashTypes(PAQ_ADAPTER Adapter)
+{
+	u32 types = HW_ATL2_RPF_RSS_HASH_TYPE_NONE;
+
+	if (!AqIsAtlantic2(Adapter) || !Adapter->RssOn)
+		return;
+
+	if (Adapter->RssHashTypes & NDIS_HASH_IPV4)
+		types |= HW_ATL2_RPF_RSS_HASH_TYPE_IPV4;
+	if (Adapter->RssHashTypes & NDIS_HASH_TCP_IPV4)
+		types |= HW_ATL2_RPF_RSS_HASH_TYPE_IPV4_TCP;
+	if (Adapter->RssHashTypes & NDIS_HASH_IPV6)
+		types |= HW_ATL2_RPF_RSS_HASH_TYPE_IPV6;
+	if (Adapter->RssHashTypes & NDIS_HASH_TCP_IPV6)
+		types |= HW_ATL2_RPF_RSS_HASH_TYPE_IPV6_TCP;
+
+	hw_atl2_rpf_rss_hash_type_set(&Adapter->Hw, types);
+}
+
 static BOOLEAN AqSameProcessor(const PROCESSOR_NUMBER *A,
 			       const PROCESSOR_NUMBER *B)
 {
@@ -106,6 +142,8 @@ static NDIS_STATUS AqRssApply(PAQ_ADAPTER Adapter,
 	err = Adapter->HwOps->hw_rss_hash_set(&Adapter->Hw, rss);
 	if (err >= 0)
 		err = Adapter->HwOps->hw_rss_set(&Adapter->Hw, rss);
+	if (err >= 0)
+		AqRssHashTypes(Adapter);
 
 	return (err < 0) ? NDIS_STATUS_HARD_ERRORS : NDIS_STATUS_SUCCESS;
 }
@@ -121,6 +159,9 @@ static NDIS_STATUS AqRssApply(PAQ_ADAPTER Adapter,
  * processors). A table with fewer than 64 entries is repeated, which
  * gives the same ring for each hash value: the number of entries is a
  * power of 2.
+ *
+ * The driver keeps the last table of Windows. If RSS comes on again
+ * with the flag "table not changed", that table is in use again.
  */
 NDIS_STATUS AqOidRssParameters(PAQ_ADAPTER Adapter, PVOID Buffer, ULONG Length,
 			       PULONG Needed)
@@ -133,6 +174,7 @@ NDIS_STATUS AqOidRssParameters(PAQ_ADAPTER Adapter, PVOID Buffer, ULONG Length,
 	BOOLEAN newTable = FALSE;
 	BOOLEAN newKey = FALSE;
 	NDIS_STATUS status;
+	BOOLEAN wasOn;
 	ULONG hashInfo;
 	ULONG entries;
 	ULONG extra = 0;
@@ -204,16 +246,23 @@ NDIS_STATUS AqOidRssParameters(PAQ_ADAPTER Adapter, PVOID Buffer, ULONG Length,
 		ULONG size = parameters->HashSecretKeySize;
 		ULONG offset = parameters->HashSecretKeyOffset;
 
+		/* "the key will always be 40 bytes" (the page of the OID) */
 		if (offset > Length || size > Length - offset ||
-		    size > AQ_CFG_RSS_HASHKEY_SIZE)
+		    size != AQ_CFG_RSS_HASHKEY_SIZE)
 			return NDIS_STATUS_INVALID_PARAMETER;
 		newKey = TRUE;
 	}
 
 	AqHwLock(Adapter);
 
-	/* RSS comes on, and Windows gave no table. */
-	if (!newTable && !Adapter->RssOn) {
+	if (newTable) {
+		NdisMoveMemory(Adapter->RssTable, table, sizeof(table));
+		NdisMoveMemory(Adapter->RssProcessors, processors,
+			       used * sizeof(processors[0]));
+		Adapter->RssUsed = used;
+		Adapter->RssHaveTable = TRUE;
+	} else if (!Adapter->RssHaveTable) {
+		/* RSS comes on, and Windows never gave a table. */
 		AqHwUnlock(Adapter);
 		return NDIS_STATUS_INVALID_PARAMETER;
 	}
@@ -223,27 +272,36 @@ NDIS_STATUS AqOidRssParameters(PAQ_ADAPTER Adapter, PVOID Buffer, ULONG Length,
 		 * The Hardware layer keeps the key as bytes in the order of
 		 * Upstream (aq_nic.c:47), which is the order of Windows.
 		 */
-		NdisZeroMemory(rss->hash_secret_key,
-			       sizeof(rss->hash_secret_key));
 		NdisMoveMemory(rss->hash_secret_key,
 			       (const UCHAR *)Buffer +
 				       parameters->HashSecretKeyOffset,
-			       parameters->HashSecretKeySize);
+			       AQ_CFG_RSS_HASHKEY_SIZE);
 	}
 
-	if (newTable) {
-		NdisMoveMemory(rss->indirection_table, table, sizeof(table));
-		status = AqRssApply(Adapter, processors, used);
+	/* AqRssHashTypes reads the two values. */
+	wasOn = Adapter->RssOn;
+	Adapter->RssOn = TRUE;
+	Adapter->RssHashTypes = NDIS_RSS_HASH_TYPE_FROM_HASH_INFO(hashInfo);
+
+	if (newTable || !wasOn) {
+		NdisMoveMemory(rss->indirection_table, Adapter->RssTable,
+			       sizeof(Adapter->RssTable));
+		status = AqRssApply(Adapter, Adapter->RssProcessors,
+				    Adapter->RssUsed);
+		if (status != NDIS_STATUS_SUCCESS)
+			Adapter->RssOn = wasOn;
 	} else {
-		/* The processors of the rings stay as they are. */
+		/* The table and the processors of the rings stay. */
 		status = NDIS_STATUS_SUCCESS;
-		if (newKey && Adapter->HwUp && !AqIsRemoved(Adapter) &&
-		    Adapter->HwOps->hw_rss_hash_set(&Adapter->Hw, rss) < 0)
-			status = NDIS_STATUS_HARD_ERRORS;
+		if (Adapter->HwUp && !AqIsRemoved(Adapter)) {
+			if (newKey &&
+			    Adapter->HwOps->hw_rss_hash_set(&Adapter->Hw,
+							    rss) < 0)
+				status = NDIS_STATUS_HARD_ERRORS;
+			else
+				AqRssHashTypes(Adapter);
+		}
 	}
-
-	if (status == NDIS_STATUS_SUCCESS)
-		Adapter->RssOn = TRUE;
 
 	AqHwUnlock(Adapter);
 	return status;
