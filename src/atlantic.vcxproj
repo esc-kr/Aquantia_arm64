@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<Project DefaultTargets="Build" ToolsVersion="12.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|ARM64">
+      <Configuration>Debug</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|ARM64">
+      <Configuration>Release</Configuration>
+      <Platform>ARM64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{6E0B7C1E-3A4D-4B52-9C1F-5D2A8E7F4B10}</ProjectGuid>
+    <RootNamespace>atlantic</RootNamespace>
+    <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
+    <Platform Condition="'$(Platform)' == ''">ARM64</Platform>
+    <WindowsTargetPlatformVersion>10.0.26100.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <TargetVersion>Windows10</TargetVersion>
+    <UseDebugLibraries Condition="'$(Configuration)' == 'Debug'">true</UseDebugLibraries>
+    <UseDebugLibraries Condition="'$(Configuration)' != 'Debug'">false</UseDebugLibraries>
+    <DriverTargetPlatform>Windows Driver</DriverTargetPlatform>
+    <DriverType>WDM</DriverType>
+    <PlatformToolset>WindowsKernelModeDriver10.0</PlatformToolset>
+    <ConfigurationType>Driver</ConfigurationType>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <TargetName>atlantic</TargetName>
+    <OutDir>$(ProjectDir)..\build\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)..\build\obj\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(ProjectDir)hw;$(ProjectDir)miniport;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>NDIS686_MINIPORT=1;NDIS_MINIPORT_DRIVER=1;NDIS_WDM=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <WarningLevel>Level4</WarningLevel>
+      <TreatWarningAsError>true</TreatWarningAsError>
+      <ExceptionHandling>
+      </ExceptionHandling>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\ndis.lib</AdditionalDependencies>
+      <CETCompat Condition="'$(Platform)' == 'x64'">true</CETCompat>
+    </Link>
+    <DriverSign>
+      <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
+    </DriverSign>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="miniport\driver.c" />
+    <ClCompile Include="miniport\adapter.c" />
+    <ClCompile Include="miniport\oid.c" />
+    <ClCompile Include="miniport\send.c" />
+    <ClCompile Include="miniport\receive.c" />
+    <ClCompile Include="miniport\interrupt.c" />
+    <ClCompile Include="miniport\link.c" />
+    <ClCompile Include="hw\aq_hw_utils.c" />
+    <ClCompile Include="hw\aq_pci_func.c" />
+    <ClCompile Include="hw\hw_atl_utils.c" />
+    <ClCompile Include="hw\hw_atl_utils_fw2x.c" />
+    <ClCompile Include="hw\hw_atl_b0.c" />
+    <ClCompile Include="hw\hw_atl_llh.c" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="miniport\miniport.h" />
+    <ClInclude Include="hw\aq_compat.h" />
+    <ClInclude Include="hw\aq_hw.h" />
+    <ClInclude Include="hw\hw_atl_utils.h" />
+    <ClInclude Include="hw\hw_atl_llh.h" />
+    <ClInclude Include="hw\hw_atl_llh_internal.h" />
+    <ClInclude Include="hw\hw_atl_b0.h" />
+    <ClInclude Include="hw\hw_atl_b0_internal.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <Inf Include="atlantic.inx" />
+  </ItemGroup>
+  <ItemGroup>
+    <FilesToPackage Include="$(TargetPath)" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
