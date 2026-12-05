@@ -1147,6 +1147,9 @@ VOID AqShutdownEx(NDIS_HANDLE MiniportAdapterContext,
 
 	UNREFERENCED_PARAMETER(ShutdownAction);
 
+	/* The service work does not start the chip after this point. */
+	adapter->ShutDown = TRUE;
+
 	if (adapter->HwUp && !AqIsRemoved(adapter)) {
 		adapter->HwOps->hw_irq_disable(&adapter->Hw, AQ_CFG_IRQ_MASK);
 		for (i = 0; i < adapter->RxQueues; i++)
@@ -1171,10 +1174,36 @@ VOID AqDevicePnPEventNotify(NDIS_HANDLE MiniportAdapterContext,
 }
 
 /*
- * TRUE when the chip must start again: the send ring did not move for
- * AQ_TX_STALL_LIMIT service periods (AqTxWatch), the Hardware layer has
- * the error flag, or the start at the return to D0 failed (AqSetPower).
+ * The result of a start of the chip from AqSetPower or AqRestartCheck.
  * HwMutex is held.
+ *
+ * After a failure, the firmware drops the link, as aq_pci_func.c:428
+ * (aq_nic_deinit with link_down after a failed start), and the service
+ * work starts the chip again in its next period. After AQ_START_TRIES
+ * failures in a row the driver stops to try: the adapter stays down
+ * until the next low power state or the next start of the driver.
+ */
+VOID AqStartResult(PAQ_ADAPTER Adapter, NDIS_STATUS Status)
+{
+	if (Status == NDIS_STATUS_SUCCESS) {
+		Adapter->StartFailed = FALSE;
+		Adapter->StartTries = 0U;
+		return;
+	}
+
+	if (!AqIsRemoved(Adapter) && Adapter->FwOps->deinit)
+		Adapter->FwOps->deinit(&Adapter->Hw);
+
+	Adapter->StartTries++;
+	Adapter->StartFailed = (BOOLEAN)(Adapter->StartTries < AQ_START_TRIES);
+	pr_err("atlantic: the chip did not start, status 0x%x, try %lu of %u\n",
+	       (unsigned int)Status, Adapter->StartTries, AQ_START_TRIES);
+}
+
+/*
+ * TRUE when the chip must start again: the send ring did not move for
+ * AQ_TX_STALL_LIMIT service periods (AqTxWatch), or a start failed
+ * (AqStartResult). HwMutex is held.
  *
  * The driver has no MiniportCheckForHangEx and no MiniportResetEx:
  * Microsoft tells a new driver for NDIS 6.83 or later not to have them
@@ -1183,29 +1212,26 @@ VOID AqDevicePnPEventNotify(NDIS_HANDLE MiniportAdapterContext,
  */
 static BOOLEAN AqRestartWanted(PAQ_ADAPTER Adapter)
 {
-	if (AqIsRemoved(Adapter) || Adapter->PowerState != NdisDeviceStateD0)
+	if (AqIsRemoved(Adapter) || Adapter->ShutDown ||
+	    Adapter->PowerState != NdisDeviceStateD0)
 		return FALSE;
 
-	if (Adapter->StartFailed || Adapter->TxStall >= AQ_TX_STALL_LIMIT)
-		return TRUE;
-
-	return (BOOLEAN)aq_utils_obj_test(&Adapter->Hw.flags,
-					  AQ_HW_FLAG_ERR_HW);
+	return (BOOLEAN)(Adapter->StartFailed ||
+			 Adapter->TxStall >= AQ_TX_STALL_LIMIT);
 }
 
 /*
  * The service work calls this function one time in each period, at
- * PASSIVE_LEVEL with HwMutex held. TRUE when the chip was started
- * again: the link is down until the service work reads a new speed.
+ * PASSIVE_LEVEL with HwMutex held. It stops the chip and starts it
+ * again when that is necessary. The link is then down until the service
+ * work reads a new speed, so the service work sends the link state.
  */
-BOOLEAN AqRestartCheck(PAQ_ADAPTER Adapter)
+VOID AqRestartCheck(PAQ_ADAPTER Adapter)
 {
 	if (!AqRestartWanted(Adapter))
-		return FALSE;
+		return;
 
 	AqNicDown(Adapter, NDIS_STATUS_RESET_IN_PROGRESS, FALSE);
-	aq_utils_obj_clear(&Adapter->Hw.flags, AQ_HW_FLAG_ERR_HW);
-	Adapter->StartFailed = FALSE;
-	(void)AqNicUp(Adapter);
-	return TRUE;
+	AqStartResult(Adapter, AqNicUp(Adapter));
+	Adapter->LinkStateDirty = TRUE;
 }

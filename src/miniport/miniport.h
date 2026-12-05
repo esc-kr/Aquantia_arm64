@@ -101,6 +101,9 @@
 /* Service periods with frames in the queue and no progress of the chip. */
 #define AQ_TX_STALL_LIMIT 3U
 
+/* Failed starts of the chip in a row, after which the driver stops to try. */
+#define AQ_START_TRIES 3U
+
 #define AQ_SUPPORTED_PACKET_FILTERS \
 	(NDIS_PACKET_TYPE_DIRECTED | NDIS_PACKET_TYPE_MULTICAST | \
 	 NDIS_PACKET_TYPE_ALL_MULTICAST | NDIS_PACKET_TYPE_BROADCAST | \
@@ -322,7 +325,9 @@ typedef struct _AQ_ADAPTER {
 	BOOLEAN Removed;	/* the adapter was pulled out */
 	LONG Busy;		/* what a pause waits for: see AqBusyRelease */
 	NDIS_DEVICE_POWER_STATE PowerState;
-	BOOLEAN StartFailed;	/* the start at the return to D0 failed; HwMutex */
+	BOOLEAN StartFailed;	/* the service work must start the chip; HwMutex */
+	ULONG StartTries;	/* failed starts in a row; HwMutex */
+	BOOLEAN ShutDown;	/* AqShutdownEx ran: no more start of the chip */
 	BOOLEAN LinkStateDirty;	/* the service work must send the link state; HwMutex */
 	ULONG LinkMbps;		/* 0: no link; written with TxLock */
 	BOOLEAN LinkFullDuplex;
@@ -452,7 +457,8 @@ MINIPORT_RESTART AqRestart;
 MINIPORT_SHUTDOWN AqShutdownEx;
 MINIPORT_DEVICE_PNP_EVENT_NOTIFY AqDevicePnPEventNotify;
 NDIS_STATUS AqNicUp(PAQ_ADAPTER Adapter);
-BOOLEAN AqRestartCheck(PAQ_ADAPTER Adapter);
+VOID AqStartResult(PAQ_ADAPTER Adapter, NDIS_STATUS Status);
+VOID AqRestartCheck(PAQ_ADAPTER Adapter);
 VOID AqNicDown(PAQ_ADAPTER Adapter, NDIS_STATUS SendStatus, BOOLEAN LinkDown);
 VOID AqApplyFilters(PAQ_ADAPTER Adapter);
 VOID AqBusyRelease(PAQ_ADAPTER Adapter, ULONG Count);

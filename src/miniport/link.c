@@ -291,27 +291,25 @@ VOID AqServiceWork(PVOID WorkItemContext, NDIS_HANDLE NdisIoWorkItemHandle)
 {
 	PAQ_ADAPTER adapter = WorkItemContext;
 	BOOLEAN changed = FALSE;
-	BOOLEAN restarted;
 
 	UNREFERENCED_PARAMETER(NdisIoWorkItemHandle);
 
 	KeWaitForSingleObject(&adapter->HwMutex, Executive, KernelMode, FALSE,
 			      NULL);
-	restarted = AqRestartCheck(adapter);
+	AqRestartCheck(adapter);
 	if (adapter->HwUp && !AqIsRemoved(adapter)) {
 		changed = AqUpdateLink(adapter);
 		if (adapter->FwOps->update_stats)
 			adapter->FwOps->update_stats(&adapter->Hw);
 	}
-	/* AqSetPower, AqOidLinkParameters and the reset ask for it. */
+	/* AqSetPower, AqOidLinkParameters and AqRestartCheck ask for it. */
 	if (adapter->LinkStateDirty) {
 		adapter->LinkStateDirty = FALSE;
 		changed = TRUE;
 	}
 	KeReleaseMutex(&adapter->HwMutex, FALSE);
 
-	/* After a restart the link is down: tell Windows. */
-	if (changed || restarted)
+	if (changed)
 		AqIndicateLinkState(adapter);
 
 	AqTxWatch(adapter);
