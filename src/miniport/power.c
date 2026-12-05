@@ -130,6 +130,7 @@ NDIS_STATUS AqSetPower(PAQ_ADAPTER Adapter, NDIS_DEVICE_POWER_STATE State)
 			Adapter->PowerState = NdisDeviceStateD0;
 			if (!AqIsRemoved(Adapter)) {
 				started = TRUE;
+				Adapter->LinkStateDirty = TRUE;
 				if (AqNicUp(Adapter) != NDIS_STATUS_SUCCESS) {
 					/*
 					 * aq_pci_func.c:428: aq_nic_deinit with
@@ -179,11 +180,12 @@ NDIS_STATUS AqSetPower(PAQ_ADAPTER Adapter, NDIS_DEVICE_POWER_STATE State)
 	if (stopped)
 		(void)NdisCancelTimerObject(Adapter->ServiceTimer);
 
-	/* The service work reports the link when it is up again. */
-	if (started) {
+	/*
+	 * The service work sends the link state: down at its first run,
+	 * and up when the firmware has a link again.
+	 */
+	if (started)
 		AqServiceTimerStart(Adapter);
-		AqIndicateLinkState(Adapter);
-	}
 
 	return NDIS_STATUS_SUCCESS;
 }

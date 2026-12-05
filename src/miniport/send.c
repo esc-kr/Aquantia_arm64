@@ -4,9 +4,10 @@
  *
  * Each frame is copied to the buffers that belong to its descriptors, so
  * the driver gives a NET_BUFFER_LIST back to Windows when the last frame
- * of the list is in the ring. The one exception is a list with one PTP
- * frame, which waits for the send timestamp of the chip (ptp.c). Frames
- * wait in a queue while the ring is full. A frame that is longer than
+ * of the list is in the ring. The one exception is a list with a PTP
+ * frame as its first frame, which also waits for the send timestamp of
+ * that frame (ptp.c, AQ_TX_HOLD in miniport.h). Frames wait in a queue
+ * while the ring is full. A frame that is longer than
  * one buffer uses more than one descriptor, and a large send frame has
  * a context descriptor before its data.
  *
