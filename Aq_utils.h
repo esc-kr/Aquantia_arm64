@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Aq_utils.h - AQtion NDIS Miniport Driver Definitions
  *
