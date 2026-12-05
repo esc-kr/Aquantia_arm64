@@ -33,7 +33,7 @@ NDIS_SUPPORTED_PAUSE_FUNCTIONS AqPauseFunctions(ULONG FlowControl)
 	}
 }
 
-VOID AqIndicateLinkState(PAQ_ADAPTER Adapter)
+static VOID AqIndicateLinkState(PAQ_ADAPTER Adapter)
 {
 	NDIS_STATUS_INDICATION indication;
 	NDIS_LINK_STATE link;
@@ -270,15 +270,16 @@ NDIS_STATUS AqOidLinkParameters(PAQ_ADAPTER Adapter, PVOID Buffer,
 		}
 	}
 
-	AqHwUnlock(Adapter);
-
 	/*
 	 * Microsoft, OID_GEN_LINK_PARAMETERS: tell the new link state. The
-	 * link state has the auto-negotiation flags. The service work
-	 * reports a new speed when the firmware has it.
+	 * link state has the auto-negotiation flags. The service work sends
+	 * it in its next period: only that work sends a link state, so two
+	 * of them cannot come to Windows in the wrong order.
 	 */
 	if (changed)
-		AqIndicateLinkState(Adapter);
+		Adapter->LinkStateDirty = TRUE;
+
+	AqHwUnlock(Adapter);
 
 	return status;
 }
@@ -305,6 +306,11 @@ VOID AqServiceWork(PVOID WorkItemContext, NDIS_HANDLE NdisIoWorkItemHandle)
 		changed = AqUpdateLink(adapter);
 		if (adapter->FwOps->update_stats)
 			adapter->FwOps->update_stats(&adapter->Hw);
+	}
+	/* AqSetPower, AqOidLinkParameters and the reset ask for it. */
+	if (adapter->LinkStateDirty) {
+		adapter->LinkStateDirty = FALSE;
+		changed = TRUE;
 	}
 	KeReleaseMutex(&adapter->HwMutex, FALSE);
 
