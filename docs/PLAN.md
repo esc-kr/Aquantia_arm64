@@ -26,6 +26,7 @@ The result: the old files were not kept. Step 1 replaced them.
 | Step 3 is written: checksum offload, large send, jumbo frames and RSS | `src/miniport/offload.c`, `rss.c`, `send.c`, `receive.c`, `interrupt.c`; `src/atlantic.inx` |
 | Step 4 is written: wake-on-LAN, flow control and `OID_GEN_LINK_PARAMETERS` | `src/miniport/power.c`, `link.c`; `src/hw` (10 more functions of **Upstream**); `src/atlantic.inx` |
 | Step 5 is written: PTP hardware timestamps for NDIS packet timestamping | `src/miniport/ptp.c`, `send.c`, `receive.c`, `interrupt.c`; `src/hw` (74 more functions of **Upstream**); `src/atlantic.inx` |
+| Step 6 is a record: MACsec is not in **Parity**, because Windows has no interface for it | "Step 6: MACsec" below |
 | Steps 1 to 5 are **Build-proven**: the driver builds for ARM64 and x64 with zero warnings, and the INF passes InfVerif | Workflow `build`, jobs "Driver ARM64" and "Driver x64" |
 | `src/hw` is equal to the text that `tools/port.py` makes from **Upstream** | Workflow `build`, job "Hardware layer equals Upstream" |
 | The structures that the firmware reads and writes have the Linux layout: 65 structures with 378 bit-fields, for ARM64 and x64 | The same job, step "Compare the firmware structures with their Linux layout" (`tools/layout_check.py`); the `AQ_STATIC_ASSERT` lines of `src/hw`, which the Microsoft compiler checks |
@@ -306,14 +307,34 @@ The **Hardware layer** gets 74 more functions of **Upstream** by rule (`tools/po
 
 | Item | State | When |
 |---|---|---|
-| Clock set and clock speed (`aq_ptp_adjfine`, `aq_ptp_adjtime`, `aq_ptp_settime`, `aq_ptp.c:306-368`, with the chip operations `hw_adj_sys_clock` and `hw_adj_clock_freq`) | Not in **Parity**. The WDK headers have three timestamp requests, and all three are queries (`OID_TIMESTAMP_CAPABILITY`, `OID_TIMESTAMP_CURRENT_CONFIG`, `OID_TIMESTAMP_GET_CROSSTIMESTAMP`, `ntddndis.h:10865-10884`). Microsoft's overview page: Windows uses the clock of the adapter "as a free running clock" | No step |
-| The pins of the chip: pulse output, external timestamps, `sync1588` (`aq_ptp_gpio_feature_enable`, `aq_ptp.c:519`, with the chip operations `hw_gpio_pulse`, `hw_extts_gpio_enable` and `hw_ts_to_sys_clock`) | Not in **Parity**: a text search of the 10 Microsoft pages for packet timestamping for the words pulse, PPS, GPIO and adjust found no line | No step |
+| Clock set and clock speed (`aq_ptp_adjfine`, `aq_ptp_adjtime`, `aq_ptp_settime`, `aq_ptp.c:306-368`, with the chip operations `hw_adj_sys_clock`, `hw_set_sys_clock` and `hw_adj_clock_freq`) | Not in **Parity**. The WDK headers have three timestamp requests, and all three are queries (`OID_TIMESTAMP_CAPABILITY`, `OID_TIMESTAMP_CURRENT_CONFIG`, `OID_TIMESTAMP_GET_CROSSTIMESTAMP`, `ntddndis.h:10865-10884`). Microsoft's overview page: Windows uses the clock of the adapter "as a free running clock" | No step |
+| The pins of the chip: pulse output, external timestamps, `sync1588` (`aq_ptp_gpio_feature_enable`, `aq_ptp.c:519`, with the chip operations `hw_gpio_pulse`, `hw_extts_gpio_enable`, `hw_get_sync_ts` and `hw_ts_to_sys_clock`) | Not in **Parity**: a text search of the 10 Microsoft pages for packet timestamping for the words pulse, PPS, GPIO and adjust found no line | No step |
 | Software timestamps (`*SoftwareTimestamp`) | Not offered. **Upstream** calls `skb_tx_timestamp` (`aq_nic.c:941`), which is a function of Linux, not of the chip | No step |
 | The frame type filter for PTP in Ethernet frames (`hw_atl_b0_hw_fl2_set`, `hw_atl2_hw_fl2_set`) | The **Hardware layer** has the functions. The **Miniport layer** does not call them | No step: see the differences |
 
 ## Step 6: MACsec
 
-Only if Windows has an interface for it. See the missing checks.
+The result of this step is a record, not code: MACsec is not in **Parity**.
+
+**Upstream** has a MACsec offload: `aq_macsec.c`, `aq_macsec.h` and the folder `macsec`, which are compiled only with `CONFIG_MACSEC` of Linux. Linux gives the keys and the secure channels to the driver through its `struct macsec_ops` (`aq_macsec.h:120`), and `aq_nic.c` calls the offload at four places (`:212`, `:259`, `:330`, `:380`). The driver gives the data to the firmware with the operation `send_macsec_req` (`aq_hw.h`).
+
+**Parity** has a feature only if Windows can use it through its network driver interface. A text search for "macsec", "802.1ae" and "8021ae", with no difference between capital and small letters, found no such interface:
+
+| Searched | Size | Result |
+|---|---|---|
+| Microsoft's network driver pages: the folder `windows-driver-docs-pr/network` of `MicrosoftDocs/windows-driver-docs` at `9b24163ddfe7` (2026-12-03) | 2,467 pages | 1 page: `registering-ndis-qos-capabilities.md` |
+| Microsoft's reference pages for the headers `ndis`, `ntddndis` and the 9 `nbl` headers: `MicrosoftDocs/windows-driver-docs-ddi` at `7515063cea4c` (2026-07-21) | 873 pages | 1 page: `ns-ntddndis-_ndis_qos_capabilities.md` |
+| The headers of the WDK 10.0.26100.0, folders `km` and `shared` | 896 files | 1 line: `ntddndis.h:6438`, `NDIS_QOS_CAPABILITIES_MACSEC_BYPASS_SUPPORTED` |
+
+The three results are the same thing, one flag of the QoS capabilities: "the network adapter supports the ability to bypass media access control security (MACsec) processing". No request, status or structure gives a key or a secure channel to a miniport driver.
+
+| Part of **Upstream** | State in the **Port** |
+|---|---|
+| `aq_macsec.c`, `aq_macsec.h`, the folder `macsec` | Not in the **Port**: `tools/port_spec.py` does not name them in `UPSTREAM_FILES` |
+| The operation `send_macsec_req` of the firmware tables | A rule of `tools/port_spec.py` removes it |
+| The MACsec messages of the firmware (`struct macsec_msg_fw_request` and the types near it in `hw_atl_utils.h`), and the member `send_macsec_req` of `struct aq_fw_ops` | In the **Hardware layer**, as text of **Upstream** that no function uses |
+
+If a later Windows version gets an interface for a MACsec offload, this step starts again.
 
 ## The first hardware test day
 
@@ -348,6 +369,7 @@ The procedure, with the commands, is [HARDWARE-TEST.md](HARDWARE-TEST.md): prepa
 | A program on Windows that shows the timestamps | No page of Microsoft that was read names one. Without it, the PTP test of [HARDWARE-TEST.md](HARDWARE-TEST.md) proves only that traffic moves with the keyword 1 |
 | The memory barriers of the PTP code on ARM64 | `src/hw/aq_compat.h` makes `wmb()` and `dma_rmb()` of Linux with `KeMemoryBarrier`. No test on ARM64 hardware proved that this is sufficient for the descriptor writes |
 | A run on an **Atlantic 2** adapter | Its reset, its firmware interface and its receive filters are different code from **Atlantic 1** |
-| A text search of Microsoft's network driver docs for MACsec | Only the page names were searched (0 of 2,469 have "macsec") |
+| MACsec in Microsoft's pages and headers for programs (user mode), and in the reference pages of other driver headers | Not searched. The search of step 6 has the network driver pages, the reference pages of 11 NDIS headers, and the kernel headers of the WDK |
+| If Windows has a driver interface for these functions of **Upstream**: the temperature of the adapter (`get_phy_temp`, `get_mac_temp`, `hw_get_mac_temp`), the LED control (`led_control`, `aq_ethtool.c:390`), the loopback modes (`set_phyloopback`, `aq_nic.c:1394`; `hw_set_loopback`), the data of a module (`read_module_eeprom`, `hw_read_module_eeprom`, `aq_ethtool.c:986`), the register dump (`hw_get_regs`) | Rules of `tools/port_spec.py` remove these operations from the firmware tables and the chip tables. No step has them, and no search was made |
 | Marvell's download page | It returned HTTP 403. The Microsoft Update Catalog has no ARM64 Marvell AQtion driver in the first result page of the `DEV_00B1` and `DEV_04C0` searches (38 AMD64, 12 x86) |
 | Attestation signing for ARM64 | Needed only for a later release with Secure Boot on |

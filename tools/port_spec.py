@@ -303,7 +303,7 @@ HW_ATL_UTILS_FW2X_C = {
                r"led_control|set_phyloopback|"
                r"adjust_ptp|get_link_capabilities|send_macsec_req|"
                r"read_module_eeprom)\s*= aq_fw\w+,\n", "", 10,
-         "These firmware operations come with later steps of the plan."),
+         "No step of the plan has these firmware operations (docs/PLAN.md)."),
     ],
 }
 
@@ -353,7 +353,7 @@ HW_ATL_B0_C = {
                r"hw_ts_to_sys_clock|hw_gpio_pulse|hw_extts_gpio_enable|"
                r"hw_get_sync_ts|hw_set_loopback|"
                r"hw_get_mac_temp|hw_read_module_eeprom)\s*= hw_atl\w+,\n", "", 13,
-         "These chip operations are not in the Port (docs/PLAN.md, step 5)."),
+         "These chip operations are not in the Port (docs/PLAN.md)."),
         ("re", r"\bIFF_(PROMISC|ALLMULTI|MULTICAST|BROADCAST|UNICAST_FLT)\b",
          r"AQ_IFF_\1", 7,
          "The Windows header ws2ipdef.h gives IFF_BROADCAST and IFF_MULTICAST "
@@ -496,7 +496,7 @@ HW_ATL2_UTILS_FW_C = {
         ("re", r"^\t\.(get_mac_temp|get_phy_temp|set_eee_rate|"
                r"get_eee_rate|"
                r"set_phyloopback)\s*= aq_a2_fw_\w+,\n", "", 5,
-         "These firmware operations come with later steps of the plan."),
+         "No step of the plan has these firmware operations (docs/PLAN.md)."),
         ("lit", "link_options.downshift_retry = counter;",
          "link_options.downshift_retry = (u8)counter;", 1,
          "Narrowing to the 4-bit field made explicit; Upstream has the same "
@@ -543,7 +543,7 @@ HW_ATL2_C = {
         ("re", r"^\t\.(hw_filter_vlan_\w+|hw_get_regs|"
                r"hw_set_loopback|hw_adj_sys_clock|hw_gpio_pulse)"
                r"\s*= hw_atl\w+,\n", "", 6,
-         "These chip operations are not in the Port (docs/PLAN.md, step 5)."),
+         "These chip operations are not in the Port (docs/PLAN.md)."),
         ("re", r"\bIFF_(PROMISC|ALLMULTI|MULTICAST|BROADCAST|UNICAST_FLT)\b",
          r"AQ_IFF_\1", 2,
          "The Windows header ws2ipdef.h gives IFF_BROADCAST and IFF_MULTICAST "

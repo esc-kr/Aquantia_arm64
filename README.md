@@ -8,7 +8,7 @@ The driver is a port of the Linux `atlantic` driver to an NDIS 6.86 miniport dri
 
 The driver is **not complete** and was never run on hardware.
 
-Steps 1 to 5 of the plan are written: link, send and receive for Atlantic 1 and Atlantic 2, with checksum offload, large send, jumbo frames, RSS, flow control, wake-on-LAN and PTP hardware timestamps. The driver builds for ARM64 and x64 in the GitHub Actions workflow `build`, and no more than that is proven.
+Steps 1 to 5 of the plan are written: link, send and receive for Atlantic 1 and Atlantic 2, with checksum offload, large send, jumbo frames, RSS, flow control, wake-on-LAN and PTP hardware timestamps. Step 6 is a record: MACsec is not in the plan, because Windows has no driver interface for it. The driver builds for ARM64 and x64 in the GitHub Actions workflow `build`, and no more than that is proven.
 
 - The plan, with all that is left: [docs/PLAN.md](docs/PLAN.md)
 - The first test on hardware: [docs/HARDWARE-TEST.md](docs/HARDWARE-TEST.md)
