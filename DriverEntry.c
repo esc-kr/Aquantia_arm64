@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 #include <ndis.h>
 #include "Aq_utils.h"  // Custom header for AQtion defines
 

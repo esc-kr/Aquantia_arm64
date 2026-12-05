@@ -1,13 +1,31 @@
-AQtion NDIS Miniport Driver for Windows on ARM64
-This repository contains an NDIS miniport driver for the Marvell AQtion chipset (used in devices like the ORICO REA-10 10GbE Thunderbolt adapter) targeting Windows on ARM64 (WoA). The driver enables 10GbE networking on ARM64 systems with Thunderbolt/USB4 support, addressing the lack of native ARM64 drivers for AQtion-based adapters.
+# AQtion network driver for Windows on ARM64
 
-Note: This is a proof-of-concept driver, ported from the Linux atlantic driver. It requires further debugging, testing, and Microsoft HLK certification for production use. Use at your own risk on development systems.
+A Windows driver for Marvell AQtion network adapters (PCI vendor `1D6A`) on ARM64 machines. No ARM64 Windows driver for these adapters was found: the Marvell driver entries in the Microsoft Update Catalog are for x64 and x86.
 
-Features
+The driver is a port of the Linux `atlantic` driver to an NDIS 6.86 miniport driver.
 
-Supports Marvell AQtion chipsets (e.g., AQC107, PCI VID 0x1D6A, DID 0x00B1).
-Implements NDIS 6.30 miniport for Windows 10+ on ARM64.
-Handles PCIe over Thunderbolt/USB4 for hot-plug compatibility.
-TX/RX ring buffers with DMA (WDM-based for ARM64 coherence).
-Basic interrupt handling (MSI-X) and packet processing.
-Ported hardware logic from Linux atlantic driver.
+## State
+
+The driver is **not complete** and was never run on hardware.
+
+- The plan, with all that is left: [docs/PLAN.md](docs/PLAN.md)
+- The words of this project: [GLOSSARY.md](GLOSSARY.md)
+- The two large decisions: [docs/adr](docs/adr/)
+
+The three source files at the top of the repository are the first proof of concept. They do not compile, and step 1 of the plan replaces them.
+
+## Target devices
+
+| Generation | Chips | Order |
+|---|---|---|
+| Atlantic 1 | AQC100, AQC107, AQC108, AQC109, AQC111, AQC112 and their S types | First |
+| Atlantic 2 | AQC113 family | Second |
+
+The first test device is `PCI\VEN_1D6A&DEV_00B1`, which the Linux driver names AQC100. A device ID enters the install file only after a test on that real device, so there is no supported device yet.
+
+## Licence
+
+`GPL-2.0-only`, the licence of the Linux `atlantic` driver. See [LICENSE](LICENSE).
+
+Copyright (C) 2014-2019 aQuantia Corporation
+Copyright (C) 2019-2020 Marvell International Ltd.

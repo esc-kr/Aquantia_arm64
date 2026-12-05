@@ -1,0 +1,146 @@
+# Plan: what is left to complete the Port
+
+Words in bold are defined in [GLOSSARY.md](../GLOSSARY.md). The two large decisions are in [docs/adr](adr/).
+
+## Where the repository was on 2026-12-04
+
+| Fact | Source |
+|---|---|
+| 2 source files and 1 header: `DriverEntry`, `MiniportUnload`, `MiniportInitializeEx` | `DriverEntry.c`, `MiniportInitializeEx.c`, `Aq_utils.h` |
+| 18 handlers are declared and registered, and have no body | `Aq_utils.h:484-501`, `DriverEntry.c:21-39` |
+| `DriverEntry` sets 6 interrupt members that `NDIS_MINIPORT_DRIVER_CHARACTERISTICS` does not have, and does not set `Header.Type` | `DriverEntry.c:12-14,34-39`; Microsoft DDI page for the structure |
+| No project file, no INF, no licence file | file list |
+| All 9 device ID names differ from **Upstream** (`0x00B1` is AQC100, not AQC107) | `Aq_utils.h:24-32`; `aq_common.h:27-48` |
+| Firmware version read from `0x36C` (**Upstream**: `0x18`) | `MiniportInitializeEx.c:348`; `hw_atl_utils.c:30,962` |
+| Firmware memory value read from `0x210` (**Upstream**: `0x20C`), and the wait tests the opposite bit state | `MiniportInitializeEx.c:461,489`; `hw_atl_utils.c:24,306-350` |
+| Reset is 1 register write per path (**Upstream**: 12 and 15 writes) | `MiniportInitializeEx.c:413,426`; `hw_atl_utils.c:95-238` |
+| Only the firmware 1.x interface is used; **Upstream** has a second interface for firmware 2.x, 3.x and 4.x | `Aq_utils.h:45`; `hw_atl_utils.c:67-93`, `hw_atl_utils_fw2x.c` |
+
+The result: the old files are not kept. Step 1 replaces them.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Finish line | **Complete**: the test-signed **Port** moves traffic through a real adapter on an ARM64 machine |
+| Interim finish line | **Build-proven**: ARM64 and x64 builds with zero warnings, and the INF passes InfVerif |
+| Where builds run | GitHub Actions, hosted `windows-2022` runner (it has the WDK and the ARM64 compiler). Nothing is installed on a developer PC |
+| Driver model | NDIS 6.86 miniport ([ADR 0001](adr/0001-ndis-miniport-not-netadaptercx.md)) |
+| Hardware code | New port from **Upstream** at `13b364c765e6` ([ADR 0002](adr/0002-new-port-from-upstream-at-a-pinned-commit.md)) |
+| Feature scope | **Parity**, in the six steps below, one pull request per step |
+| Device list | **Supported device** only: an ID enters the INF after a test on that real device |
+| Test signing | Secure Boot off and Test Mode on, on the ARM64 test machine only |
+| Licence | `GPL-2.0-only`, with an SPDX line in each source file |
+| Names | **Upstream** names. `0x00B1` is AQC100 |
+
+## Target layout
+
+```
+.github/workflows/build.yml     builds ARM64 + x64, runs InfVerif
+src/atlantic.vcxproj            WDK project, NDIS 6.86 miniport
+src/atlantic.inx                install file
+src/miniport/                   Miniport layer (knows Windows)
+    driver.c                    DriverEntry, unload
+    adapter.c                   initialize, halt, pause, restart, shutdown, PnP event, hang check, reset
+    oid.c                       OID requests
+    send.c                      send path, send cancel, send completion
+    receive.c                   receive indication, return of buffers
+    interrupt.c                 interrupt and deferred work
+    link.c                      link state to Windows
+src/hw/                         Hardware layer (knows the chip, calls no NDIS function)
+    aq_hw.h                     the one interface between the two layers
+    hw_atl_llh.c/.h             register access
+    hw_atl_utils.c              reset, firmware 1.x, MAC address, statistics
+    hw_atl_utils_fw2x.c         firmware 2.x, 3.x, 4.x
+    hw_atl_b0.c                 Atlantic 1 data path
+    hw_atl2*.c                  Atlantic 2 (step 2)
+docs/HARDWARE-TEST.md           the procedure for the first test day
+```
+
+## Step 1: Minimum data path on Atlantic 1
+
+**Miniport layer**, all new:
+
+| Entry point | Work |
+|---|---|
+| `DriverEntry`, unload | Register as NDIS 6.86 with `Header.Type`, revision 3; no interrupt members |
+| Initialize, halt | Map BAR0, start the **Hardware layer**, allocate rings and receive buffers, register interrupts and attributes; undo all of it in halt |
+| Pause, restart | Stop and start the data path; wait for sends and receives that are in flight |
+| OID request, cancel | The mandatory Ethernet OIDs: packet filter, multicast list, MAC addresses, link state, statistics, interrupt moderation, power |
+| Send, cancel send | Map each frame into TX descriptors, complete on the TX head update |
+| Receive, return | Indicate frames from the RX ring, refill when Windows returns the buffers |
+| Interrupt | MSI-X or line interrupt, deferred work for RX, TX and link |
+| PnP event | Surprise removal: stop all register access at once (Thunderbolt unplug) |
+| Hang check, reset, shutdown | Report a dead chip, reset it, and silence it at shutdown |
+
+**Hardware layer**, each function from **Upstream** at the pinned commit:
+
+| Area | **Upstream** functions |
+|---|---|
+| Firmware start | `hw_atl_utils_initfw` (`hw_atl_utils.c:67`), `hw_atl_utils_soft_reset` (`:240`), `_soft_reset_flb` (`:95`), `_soft_reset_rbl` (`:171`), `hw_atl_utils_hw_chip_features_init` (`:830`) |
+| Firmware 1.x | `hw_atl_utils_mpi_create` (`:599`), `hw_atl_utils_init_ucp` (`:473`), `_fw_downld_dwords` (`:306`), `_fw_upload_dwords` (`:416`), `_mpi_set_speed` (`:649`), `_mpi_set_state` (`:660`), `_mpi_get_link_status` (`:699`), `_get_mac_permanent` (`:742`), `_update_stats` (`:867`), `hw_atl_fw1x_deinit` (`:859`) |
+| Firmware 2.x to 4.x | `aq_fw2x_init` (`hw_atl_utils_fw2x.c:95`), `_deinit` (`:115`), `_set_link_speed` (`:179`), `_set_state` (`:221`), `_update_link_status` (`:247`), `_get_mac_permanent` (`:279`), `_update_stats` (`:301`), `_renegotiate` (`:514`) |
+| Chip start and stop | `hw_atl_b0_hw_reset` (`hw_atl_b0.c:115`), `_hw_qos_set` (`:152`), `_hw_init_tx_path` (`:449`), `_hw_init_rx_path` (`:487`), `_hw_mac_addr_set` (`:536`), `_hw_init` (`:561`), `_hw_start` (`:645`), `_hw_stop` (`:1208`) |
+| Rings | `_hw_ring_tx_init` (`:800`), `_hw_ring_rx_init` (`:758`), `_hw_ring_tx_start` (`:631`), `_hw_ring_rx_start` (`:638`), `_hw_ring_tx_stop` (`:1215`), `_hw_ring_rx_stop` (`:1222`), `_hw_ring_tx_xmit` (`:661`), `_hw_ring_tx_head_update` (`:889`), `_hw_ring_rx_fill` (`:829`), `_hw_ring_rx_receive` (`:915`) |
+| Interrupts | `_hw_irq_enable` (`:1015`), `_hw_irq_disable` (`:1022`), `_hw_irq_read` (`:1032`), `_hw_interrupt_moderation_set` (`:1119`) |
+| Filters | `_hw_packet_filter_set` (`:1041`), `_hw_multicast_list_set` (`:1079`) |
+| Register access | The functions of `hw_atl_llh.c` that the functions above call |
+
+**Build**: `build.yml`, `atlantic.vcxproj`, `atlantic.inx`. The INF has no device ID that is not a **Supported device**; until the first hardware test it carries `DEV_00B1` only, marked as not tested.
+
+Exit: **Build-proven**.
+
+## Step 2: Minimum data path on Atlantic 2
+
+| Area | **Upstream** functions |
+|---|---|
+| Firmware | `hw_atl2_utils_initfw` (`hw_atl2_utils.c:33`), `_soft_reset` (`:70`), and the `aq_a2_fw_*` functions of `hw_atl2_utils_fw.c` (718 lines): init, deinit, link speed, state, link status, MAC address, statistics |
+| Chip | `hw_atl2_hw_reset` (`hw_atl2.c:137`), `_hw_qos_set` (`:240`), `_hw_init_tx_path` (`:440`), `_hw_init_new_rx_filters` (`:476`), `_hw_init_rx_path` (`:595`), `_hw_mac_addr_set` (`:647`), `_hw_init` (`:676`), ring init (`:733`, `:745`), `_hw_packet_filter_set` (`:759`), `_hw_multicast_list_set` (`:769`), `_hw_interrupt_moderation_set` (`:812`), `_hw_stop` (`:904`) |
+| Selection | The **Miniport layer** selects the Atlantic 1 or Atlantic 2 operations by device ID, as `aq_pci_func.c:59-92` does |
+
+Exit: **Build-proven** with both generations.
+
+## Step 3: Offloads, jumbo frames, RSS
+
+| Feature | **Upstream** | Windows side |
+|---|---|---|
+| Checksum and large send offload | `hw_atl_b0_hw_offload_set` (`hw_atl_b0.c:273`), context descriptors in `_hw_ring_tx_xmit` (`:661`) | Offload capabilities and the offload OIDs; per-frame offload data |
+| Jumbo frames | Ring init with a larger frame size (`:758`) | MTU setting in the INF and the attributes |
+| RSS | `hw_atl_b0_hw_rss_hash_set` (`:209`), `_hw_rss_set` (`:237`) | RSS capabilities and the RSS OID; one RX ring per queue |
+
+## Step 4: Wake-on-LAN and flow control
+
+| Feature | **Upstream** | Windows side |
+|---|---|---|
+| Wake-on-LAN | `aq_fw1x_set_wake_magic` (`hw_atl_utils.c:967`), `aq_fw1x_set_power` (`:1010`), `aq_fw2x_set_wol` (`hw_atl_utils_fw2x.c:358`), `aq_fw2x_set_power` (`:403`) | Power management capabilities and OIDs |
+| Flow control | `hw_atl_b0_set_fc` (`hw_atl_b0.c:130`), `aq_fw2x_set_flow_control` (`hw_atl_utils_fw2x.c:525`) | Flow control setting in the INF |
+
+## Step 5: PTP
+
+**Upstream**: `hw_atl_b0.c:1232-1440`, `aq_fw3x_enable_ptp` (`hw_atl_utils_fw2x.c:447`), and `aq_ptp.c`. Windows side: NDIS packet timestamping, which starts at NDIS 6.82.
+
+## Step 6: MACsec
+
+Only if Windows has an interface for it. See the missing checks.
+
+## The first hardware test day
+
+1. On the ARM64 test machine: Secure Boot off, then `bcdedit /set testsigning on`, then restart.
+2. Sign the driver package with a test certificate and install that certificate on the test machine.
+3. Connect the adapter. Read its hardware ID and its firmware version.
+4. Install the driver. Look for a bug check or a yellow mark in Device Manager.
+5. Link up at each speed that the link partner has.
+6. `ping`, then `iperf3` in both directions.
+7. Pause and restart (disable and enable the adapter), then pull the cable out, then pull the adapter out while traffic runs.
+
+Step 1 adds this procedure, with the commands, as `docs/HARDWARE-TEST.md`.
+
+## Checks that are still missing
+
+| Missing check | Why it matters |
+|---|---|
+| The firmware version of a real adapter | It selects the firmware 1.x or the 2.x interface; the first test runs only one of them |
+| If the port of the ARM64 test machine carries PCIe | The adapter is a PCIe device behind Thunderbolt or USB4 |
+| A text search of Microsoft's network driver docs for MACsec | Only the page names were searched (0 of 2,469 have "macsec") |
+| Marvell's download page | It returned HTTP 403. The Microsoft Update Catalog has no ARM64 Marvell AQtion driver in the first result page of the `DEV_00B1` and `DEV_04C0` searches (38 AMD64, 12 x86) |
+| Attestation signing for ARM64 | Needed only for a later release with Secure Boot on |

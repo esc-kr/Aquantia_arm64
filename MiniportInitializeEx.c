@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * MiniportInitializeEx.c - AQtion NDIS Miniport Initialization
  *
