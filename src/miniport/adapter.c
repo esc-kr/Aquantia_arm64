@@ -16,7 +16,6 @@
 
 #include "miniport.h"
 
-static NDIS_IO_WORKITEM_FUNCTION AqResetWork;
 static MINIPORT_PROCESS_SG_LIST AqProcessSgList;
 
 /* Work items */
@@ -870,7 +869,6 @@ static VOID AqAdapterFree(PAQ_ADAPTER Adapter)
 		KeFlushQueuedDpcs();
 	}
 	AqWorkFree(&Adapter->ServiceWork);
-	AqWorkFree(&Adapter->ResetWork);
 	if (Adapter->ServiceTimer) {
 		NdisFreeTimerObject(Adapter->ServiceTimer);
 		Adapter->ServiceTimer = NULL;
@@ -1011,8 +1009,6 @@ NDIS_STATUS AqInitializeEx(NDIS_HANDLE NdisMiniportHandle,
 		goto fail;
 
 	status = AqWorkInit(adapter, &adapter->ServiceWork);
-	if (status == NDIS_STATUS_SUCCESS)
-		status = AqWorkInit(adapter, &adapter->ResetWork);
 	if (status != NDIS_STATUS_SUCCESS)
 		goto fail;
 
@@ -1151,6 +1147,9 @@ VOID AqShutdownEx(NDIS_HANDLE MiniportAdapterContext,
 
 	UNREFERENCED_PARAMETER(ShutdownAction);
 
+	/* The service work does not start the chip after this point. */
+	adapter->ShutDown = TRUE;
+
 	if (adapter->HwUp && !AqIsRemoved(adapter)) {
 		adapter->HwOps->hw_irq_disable(&adapter->Hw, AQ_CFG_IRQ_MASK);
 		for (i = 0; i < adapter->RxQueues; i++)
@@ -1174,54 +1173,65 @@ VOID AqDevicePnPEventNotify(NDIS_HANDLE MiniportAdapterContext,
 	}
 }
 
-BOOLEAN AqCheckForHangEx(NDIS_HANDLE MiniportAdapterContext)
+/*
+ * The result of a start of the chip from AqSetPower or AqRestartCheck.
+ * HwMutex is held.
+ *
+ * After a failure, the firmware drops the link, as aq_pci_func.c:428
+ * (aq_nic_deinit with link_down after a failed start), and the service
+ * work starts the chip again in its next period. After AQ_START_TRIES
+ * failures in a row the driver stops to try: the adapter stays down
+ * until the next low power state or the next start of the driver.
+ */
+VOID AqStartResult(PAQ_ADAPTER Adapter, NDIS_STATUS Status)
 {
-	PAQ_ADAPTER adapter = MiniportAdapterContext;
+	if (Status == NDIS_STATUS_SUCCESS) {
+		Adapter->StartFailed = FALSE;
+		Adapter->StartTries = 0U;
+		return;
+	}
 
-	if (AqIsRemoved(adapter))
+	if (!AqIsRemoved(Adapter) && Adapter->FwOps->deinit)
+		Adapter->FwOps->deinit(&Adapter->Hw);
+
+	Adapter->StartTries++;
+	Adapter->StartFailed = (BOOLEAN)(Adapter->StartTries < AQ_START_TRIES);
+	pr_err("atlantic: the chip did not start, status 0x%x, try %lu of %u\n",
+	       (unsigned int)Status, Adapter->StartTries, AQ_START_TRIES);
+}
+
+/*
+ * TRUE when the chip must start again: the send ring did not move for
+ * AQ_TX_STALL_LIMIT service periods (AqTxWatch), or a start failed
+ * (AqStartResult). HwMutex is held.
+ *
+ * The driver has no MiniportCheckForHangEx and no MiniportResetEx:
+ * Microsoft tells a new driver for NDIS 6.83 or later not to have them
+ * ("Check-for-Hang and Reset operations in NDIS 6.83 and later"). The
+ * service work makes the check, and it starts the chip again.
+ */
+static BOOLEAN AqRestartWanted(PAQ_ADAPTER Adapter)
+{
+	if (AqIsRemoved(Adapter) || Adapter->ShutDown ||
+	    Adapter->PowerState != NdisDeviceStateD0)
 		return FALSE;
 
-	if (adapter->TxStall >= AQ_TX_STALL_LIMIT)
-		return TRUE;
-
-	return (BOOLEAN)aq_utils_obj_test(&adapter->Hw.flags,
-					  AQ_HW_FLAG_ERR_HW);
+	return (BOOLEAN)(Adapter->StartFailed ||
+			 Adapter->TxStall >= AQ_TX_STALL_LIMIT);
 }
 
-static VOID AqResetWork(PVOID WorkItemContext, NDIS_HANDLE NdisIoWorkItemHandle)
+/*
+ * The service work calls this function one time in each period, at
+ * PASSIVE_LEVEL with HwMutex held. It stops the chip and starts it
+ * again when that is necessary. The link is then down until the service
+ * work reads a new speed, so the service work sends the link state.
+ */
+VOID AqRestartCheck(PAQ_ADAPTER Adapter)
 {
-	PAQ_ADAPTER adapter = WorkItemContext;
-	NDIS_HANDLE handle = adapter->MiniportHandle;
-	NDIS_STATUS status = NDIS_STATUS_SUCCESS;
+	if (!AqRestartWanted(Adapter))
+		return;
 
-	UNREFERENCED_PARAMETER(NdisIoWorkItemHandle);
-
-	KeWaitForSingleObject(&adapter->HwMutex, Executive, KernelMode, FALSE,
-			      NULL);
-	if (!AqIsRemoved(adapter) &&
-	    adapter->PowerState == NdisDeviceStateD0) {
-		AqNicDown(adapter, NDIS_STATUS_RESET_IN_PROGRESS, FALSE);
-		aq_utils_obj_clear(&adapter->Hw.flags, AQ_HW_FLAG_ERR_HW);
-		adapter->StartFailed = FALSE;
-		status = AqNicUp(adapter);
-		adapter->LinkStateDirty = TRUE;
-	}
-	KeReleaseMutex(&adapter->HwMutex, FALSE);
-
-	/* NDIS does not halt the adapter before the reset is complete. */
-	AqWorkDone(&adapter->ResetWork);
-	NdisMResetComplete(handle, status, FALSE);
-}
-
-NDIS_STATUS AqResetEx(NDIS_HANDLE MiniportAdapterContext,
-		      PBOOLEAN AddressingReset)
-{
-	PAQ_ADAPTER adapter = MiniportAdapterContext;
-
-	*AddressingReset = FALSE;
-
-	if (!AqWorkQueue(&adapter->ResetWork, AqResetWork, adapter))
-		return NDIS_STATUS_RESET_IN_PROGRESS;
-
-	return NDIS_STATUS_PENDING;
+	AqNicDown(Adapter, NDIS_STATUS_RESET_IN_PROGRESS, FALSE);
+	AqStartResult(Adapter, AqNicUp(Adapter));
+	Adapter->LinkStateDirty = TRUE;
 }

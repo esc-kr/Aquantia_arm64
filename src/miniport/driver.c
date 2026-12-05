@@ -33,8 +33,6 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 	chars.SendNetBufferListsHandler = AqSendNetBufferLists;
 	chars.ReturnNetBufferListsHandler = AqReturnNetBufferLists;
 	chars.CancelSendHandler = AqCancelSend;
-	chars.CheckForHangHandlerEx = AqCheckForHangEx;
-	chars.ResetHandlerEx = AqResetEx;
 	chars.DevicePnPEventNotifyHandler = AqDevicePnPEventNotify;
 	chars.ShutdownHandlerEx = AqShutdownEx;
 	chars.CancelOidRequestHandler = AqCancelOidRequest;

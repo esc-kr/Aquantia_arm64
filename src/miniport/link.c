@@ -296,21 +296,13 @@ VOID AqServiceWork(PVOID WorkItemContext, NDIS_HANDLE NdisIoWorkItemHandle)
 
 	KeWaitForSingleObject(&adapter->HwMutex, Executive, KernelMode, FALSE,
 			      NULL);
-	/*
-	 * AqSetPower: the start at the return to D0 failed. Start the chip
-	 * one more time. AqNicUp begins with a reset of the chip.
-	 */
-	if (adapter->StartFailed && adapter->PowerState == NdisDeviceStateD0 &&
-	    !AqIsRemoved(adapter)) {
-		adapter->StartFailed = FALSE;
-		(void)AqNicUp(adapter);
-	}
+	AqRestartCheck(adapter);
 	if (adapter->HwUp && !AqIsRemoved(adapter)) {
 		changed = AqUpdateLink(adapter);
 		if (adapter->FwOps->update_stats)
 			adapter->FwOps->update_stats(&adapter->Hw);
 	}
-	/* AqSetPower, AqOidLinkParameters and the reset ask for it. */
+	/* AqSetPower, AqOidLinkParameters and AqRestartCheck ask for it. */
 	if (adapter->LinkStateDirty) {
 		adapter->LinkStateDirty = FALSE;
 		changed = TRUE;

@@ -131,24 +131,18 @@ NDIS_STATUS AqSetPower(PAQ_ADAPTER Adapter, NDIS_DEVICE_POWER_STATE State)
 			if (!AqIsRemoved(Adapter)) {
 				started = TRUE;
 				Adapter->LinkStateDirty = TRUE;
-				if (AqNicUp(Adapter) != NDIS_STATUS_SUCCESS) {
-					/*
-					 * aq_pci_func.c:428: aq_nic_deinit with
-					 * link_down after a failed start. Then
-					 * the service work starts the chip one
-					 * more time (AqServiceWork).
-					 */
-					if (!AqIsRemoved(Adapter) &&
-					    Adapter->FwOps->deinit)
-						Adapter->FwOps->deinit(&Adapter->Hw);
-					Adapter->StartFailed = TRUE;
-				}
+				/*
+				 * After a failure, the service work starts
+				 * the chip again (AqStartResult).
+				 */
+				AqStartResult(Adapter, AqNicUp(Adapter));
 			}
 		}
 	} else {
 		if (Adapter->PowerState == NdisDeviceStateD0) {
 			stopped = TRUE;
 			Adapter->StartFailed = FALSE;
+			Adapter->StartTries = 0U;
 			wasUp = Adapter->HwUp;
 			AqNicDown(Adapter, NDIS_STATUS_LOW_POWER_STATE,
 				  (BOOLEAN)!Adapter->Cfg.wol);

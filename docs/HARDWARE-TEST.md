@@ -188,6 +188,7 @@ Look at these first when a step fails.
 | Frame length | `AqReceive` in `src/miniport/receive.c` | The driver gives Windows the length that the **Hardware layer** reports. Compare the length of a received frame with the length that the link partner sent |
 | Receive with few free buffers | `AqReceive`, flag `NDIS_RECEIVE_FLAGS_RESOURCES` | It occurs only under load |
 | PTP | `src/miniport/ptp.c` | No timestamp was read from a chip. On **Atlantic 1** the send timestamps come in a ring of their own, in the order of the sends; if the chip gives no timestamp for one frame, the next timestamps go to the wrong frames until no PTP frame is sent for 1 to 2 seconds. On **Atlantic 2** the driver does not poll for a send timestamp: it can come to Windows up to one second late |
+| Start of the chip again | `AqRestartCheck` in `src/miniport/adapter.c` | The service work starts the chip again when the send ring does not move for 3 periods of the service timer, or when the start after a sleep failed. No step of this page makes one of the two cases |
 | ARM64 | All files | The ARM64 build is compiled and linked in GitHub Actions. No ARM64 code was run |
 
 ## What to record
