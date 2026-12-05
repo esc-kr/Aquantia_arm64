@@ -216,6 +216,7 @@ typedef struct _AQ_ADAPTER {
 	ULONG MaxFrame;		/* *JumboPacket */
 	BOOLEAN RssKeyword;	/* *RSS */
 	ULONG RssQueuesKeyword;	/* *NumRssQueues */
+	ULONG FlowControlKeyword;	/* *FlowControl, as AQ_NIC_FC_* */
 	AQ_OFFLOAD OffloadDefault;
 
 	/* State */
@@ -225,8 +226,11 @@ typedef struct _AQ_ADAPTER {
 	BOOLEAN Removed;	/* the adapter was pulled out */
 	LONG Busy;		/* what a pause waits for: see AqBusyRelease */
 	NDIS_DEVICE_POWER_STATE PowerState;
+	BOOLEAN StartFailed;	/* the start at the return to D0 failed */
+	BOOLEAN LinkStateDirty;	/* the service work must send the link state; HwMutex */
 	ULONG LinkMbps;		/* 0: no link; written with TxLock */
 	BOOLEAN LinkFullDuplex;
+	ULONG LinkPause;	/* AQ_NIC_FC_*, the result of the link */
 	UCHAR PermanentAddress[ETH_ALEN];
 	UCHAR CurrentAddress[ETH_ALEN];
 	ULONG PacketFilter;	/* NDIS_PACKET_TYPE_ bits */
@@ -387,10 +391,20 @@ VOID AqInterruptOff(PAQ_ADAPTER Adapter);
 VOID AqInterruptSetAffinity(PAQ_ADAPTER Adapter, ULONG Queue,
 			    const PROCESSOR_NUMBER *Processor);
 
+/* power.c */
+VOID AqPowerCapabilities(PAQ_ADAPTER Adapter,
+			 NDIS_PM_CAPABILITIES *Capabilities);
+NDIS_STATUS AqOidPmParameters(PAQ_ADAPTER Adapter, PVOID Buffer, ULONG Length,
+			      PULONG Needed);
+NDIS_STATUS AqSetPower(PAQ_ADAPTER Adapter, NDIS_DEVICE_POWER_STATE State);
+
 /* link.c */
 NDIS_IO_WORKITEM_FUNCTION AqServiceWork;
 NDIS_TIMER_FUNCTION AqServiceTimer;
-VOID AqIndicateLinkState(PAQ_ADAPTER Adapter);
+VOID AqServiceTimerStart(PAQ_ADAPTER Adapter);
+NDIS_SUPPORTED_PAUSE_FUNCTIONS AqPauseFunctions(ULONG FlowControl);
+NDIS_STATUS AqOidLinkParameters(PAQ_ADAPTER Adapter, PVOID Buffer,
+				ULONG Length, PULONG Needed);
 ULONG64 AqMaxLinkSpeed(PAQ_ADAPTER Adapter);
 
 #endif /* AQ_MINIPORT_H */

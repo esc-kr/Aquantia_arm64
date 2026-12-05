@@ -8,7 +8,7 @@ The driver is a port of the Linux `atlantic` driver to an NDIS 6.86 miniport dri
 
 The driver is **not complete** and was never run on hardware.
 
-Steps 1 to 3 of the plan are written: link, send and receive for Atlantic 1 and Atlantic 2, with checksum offload, large send, jumbo frames and RSS. The driver builds for ARM64 and x64 in the GitHub Actions workflow `build`, and no more than that is proven.
+Steps 1 to 4 of the plan are written: link, send and receive for Atlantic 1 and Atlantic 2, with checksum offload, large send, jumbo frames, RSS, flow control and wake-on-LAN. The driver builds for ARM64 and x64 in the GitHub Actions workflow `build`, and no more than that is proven.
 
 - The plan, with all that is left: [docs/PLAN.md](docs/PLAN.md)
 - The first test on hardware: [docs/HARDWARE-TEST.md](docs/HARDWARE-TEST.md)

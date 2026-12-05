@@ -261,7 +261,8 @@ HW_ATL_UTILS_C = {
             hw_atl_utils_get_mac_permanent hw_atl_utils_mbps_2_speed_index
             hw_atl_utils_hw_chip_features_init hw_atl_fw1x_deinit
             hw_atl_utils_update_stats hw_atl_utils_get_hw_stats
-            hw_atl_utils_get_fw_version hw_atl_utils_get_mpi_mbox_tid
+            hw_atl_utils_get_fw_version aq_fw1x_set_wake_magic
+            aq_fw1x_set_power hw_atl_utils_get_mpi_mbox_tid
             hw_atl_utils_mpi_get_state hw_atl_utils_mif_cmd_get
             hw_atl_utils_mif_addr_get hw_atl_utils_rpc_state_get
             aq_fw1x_rpc_get
@@ -269,8 +270,6 @@ HW_ATL_UTILS_C = {
         ("lines", "hw_atl/hw_atl_utils.c", 1081, 1099),
     ],
     "rules": poll_rules(13, 0) + [
-        ("lit", ".set_power = aq_fw1x_set_power,", ".set_power = NULL,", 1,
-         "Wake-on-LAN comes with step 4 of the plan."),
         ("lit", "(val & 0xF0000000) != area,", "(val & 0xF0000000) != (u32)area,", 1,
          "An enum is signed for the Microsoft compiler; the compare is unsigned."),
     ],
@@ -291,15 +290,17 @@ HW_ATL_UTILS_FW2X_C = {
             aq_fw2x_update_stats aq_fw2x_renegotiate aq_fw2x_mbox_get
             aq_fw2x_rpc_get aq_fw2x_settings_get aq_fw2x_state_get
             aq_fw2x_state2_get aq_fw2x_set_downshift aq_fw2x_set_media_detect
+            aq_fw2x_set_wol aq_fw2x_set_power aq_fw2x_set_flow_control
+            aq_fw2x_get_flow_control
         """),
         ("lines", "hw_atl/hw_atl_utils_fw2x.c", 785, 812),
     ],
-    "rules": poll_rules(3, 0) + [
-        ("re", r"^\t\.(get_phy_temp|set_power|set_eee_rate|get_eee_rate|"
-               r"set_flow_control|get_flow_control|send_fw_request|enable_ptp|"
+    "rules": poll_rules(3, 1) + [
+        ("re", r"^\t\.(get_phy_temp|set_eee_rate|get_eee_rate|"
+               r"send_fw_request|enable_ptp|"
                r"led_control|set_phyloopback|"
                r"adjust_ptp|get_link_capabilities|send_macsec_req|"
-               r"read_module_eeprom)\s*= aq_fw\w+,\n", "", 14,
+               r"read_module_eeprom)\s*= aq_fw\w+,\n", "", 11,
          "These firmware operations come with later steps of the plan."),
     ],
 }
@@ -462,7 +463,9 @@ HW_ATL2_UTILS_FW_C = {
             aq_a2_fw_get_mac_permanent aq_a2_fill_a0_stats
             aq_a2_fill_b0_stats aq_a2_fw_update_stats aq_a2_fw_renegotiate
             hw_atl2_utils_get_fw_version hw_atl2_utils_get_filter_caps
-            aq_a2_fw_set_downshift
+            aq_a2_fw_set_downshift aq_a2_fw_set_wol_params
+            aq_a2_fw_set_power aq_a2_fw_set_flow_control
+            aq_a2_fw_get_flow_control
         """),
         ("lines", "hw_atl2/hw_atl2_utils_fw.c", 699, 718),
     ],
@@ -480,9 +483,9 @@ HW_ATL2_UTILS_FW_C = {
          r"\t\t(DATA))", 1,
          "The Microsoft compiler has no statement that gives a value. The two "
          "build checks are now parts of the two numbers; see aq_compat.h."),
-        ("re", r"^\t\.(set_power|get_mac_temp|get_phy_temp|set_eee_rate|"
-               r"get_eee_rate|set_flow_control|get_flow_control|"
-               r"set_phyloopback)\s*= aq_a2_fw_\w+,\n", "", 8,
+        ("re", r"^\t\.(get_mac_temp|get_phy_temp|set_eee_rate|"
+               r"get_eee_rate|"
+               r"set_phyloopback)\s*= aq_a2_fw_\w+,\n", "", 5,
          "These firmware operations come with later steps of the plan."),
         ("lit", "link_options.downshift_retry = counter;",
          "link_options.downshift_retry = (u8)counter;", 1,

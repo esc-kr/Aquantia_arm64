@@ -145,6 +145,28 @@ HKR, Ndi\params\*NumRSSQueues, Min,       0, "1"
 HKR, Ndi\params\*NumRSSQueues, Max,       0, "8"
 HKR, Ndi\params\*NumRSSQueues, Step,      0, "1"
 HKR, Ndi\params\*NumRSSQueues, Base,      0, "10"
+HKR, Ndi\params\*FlowControl, ParamDesc, 0, %FlowControl%
+HKR, Ndi\params\*FlowControl, Type,      0, "enum"
+HKR, Ndi\params\*FlowControl, Default,   0, "3"
+HKR, Ndi\params\*FlowControl, Optional,  0, "0"
+HKR, Ndi\params\*FlowControl\enum, "0", 0, %Disabled%
+HKR, Ndi\params\*FlowControl\enum, "1", 0, %TxEnabled%
+HKR, Ndi\params\*FlowControl\enum, "2", 0, %RxEnabled%
+HKR, Ndi\params\*FlowControl\enum, "3", 0, %RxTxEnabled%
+HKR, Ndi\params\*WakeOnMagicPacket, ParamDesc, 0, %WakeOnMagicPacket%
+HKR, Ndi\params\*WakeOnMagicPacket, Type,      0, "enum"
+HKR, Ndi\params\*WakeOnMagicPacket, Default,   0, "1"
+HKR, Ndi\params\*WakeOnMagicPacket, Optional,  0, "0"
+HKR, Ndi\params\*WakeOnMagicPacket\enum, "0", 0, %Disabled%
+HKR, Ndi\params\*WakeOnMagicPacket\enum, "1", 0, %Enabled%
+; Microsoft's default is 1. It is 0 here until a test on an adapter
+; proves that the adapter comes back from D3 when the link comes up.
+HKR, Ndi\params\*DeviceSleepOnDisconnect, ParamDesc, 0, %DeviceSleepOnDisconnect%
+HKR, Ndi\params\*DeviceSleepOnDisconnect, Type,      0, "enum"
+HKR, Ndi\params\*DeviceSleepOnDisconnect, Default,   0, "0"
+HKR, Ndi\params\*DeviceSleepOnDisconnect, Optional,  0, "0"
+HKR, Ndi\params\*DeviceSleepOnDisconnect\enum, "0", 0, %Disabled%
+HKR, Ndi\params\*DeviceSleepOnDisconnect\enum, "1", 0, %Enabled%
 
 [Atlantic.Service]
 DisplayName    = %ServiceName%
@@ -184,6 +206,9 @@ LsoV2IPv4               = "Large Send Offload Version 2 (IPv4)"
 LsoV2IPv6               = "Large Send Offload Version 2 (IPv6)"
 RSS                     = "Receive Side Scaling"
 NumRSSQueues            = "Maximum Number of RSS Queues"
+FlowControl             = "Flow Control"
+WakeOnMagicPacket       = "Wake on Magic Packet"
+DeviceSleepOnDisconnect = "Device Sleep on Disconnect"
 Disabled                = "Disabled"
 Enabled                 = "Enabled"
 TxEnabled               = "Tx Enabled"

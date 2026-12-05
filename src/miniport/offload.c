@@ -29,6 +29,7 @@ static NDIS_STRING AqKeyLso4 = NDIS_STRING_CONST("*LsoV2IPv4");
 static NDIS_STRING AqKeyLso6 = NDIS_STRING_CONST("*LsoV2IPv6");
 static NDIS_STRING AqKeyRss = NDIS_STRING_CONST("*RSS");
 static NDIS_STRING AqKeyRssQueues = NDIS_STRING_CONST("*NumRSSQueues");
+static NDIS_STRING AqKeyFlowControl = NDIS_STRING_CONST("*FlowControl");
 
 /* The values of a checksum keyword: bit 0 is send, bit 1 is receive. */
 #define AQ_KEY_TX 1U
@@ -103,6 +104,18 @@ VOID AqReadSettings(PAQ_ADAPTER Adapter)
 	Adapter->RssQueuesKeyword = AqReadKeyword(config, &AqKeyRssQueues,
 						  AQ_MAX_QUEUES, 1,
 						  AQ_MAX_QUEUES);
+
+	/*
+	 * 0: off, 1: send, 2: receive, 3: the two directions. These are
+	 * the values of AQ_NIC_FC_OFF, _TX, _RX and _FULL (link.c has the
+	 * check). The default is AQ_CFG_FC_MODE of Upstream. The value 4
+	 * of Microsoft, "Auto Negotiation", is not in the INF: with each
+	 * value the firmware negotiates the result with the link partner.
+	 */
+	Adapter->FlowControlKeyword = AqReadKeyword(config, &AqKeyFlowControl,
+						    AQ_CFG_FC_MODE,
+						    AQ_NIC_FC_OFF,
+						    AQ_NIC_FC_FULL);
 
 	if (config)
 		NdisCloseConfiguration(config);

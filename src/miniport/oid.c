@@ -8,10 +8,9 @@
 #include "miniport.h"
 
 /*
- * The OIDs that this file answers. OID_GEN_LINK_PARAMETERS is not in
- * the list: step 1 of the plan has no forced link speed. NDIS answers
- * the queries for the offloads and for RSS from the attributes of the
- * adapter. OID_GEN_RECEIVE_SCALE_PARAMETERS must be the last entry:
+ * The OIDs that this file answers. NDIS answers the queries for the
+ * offloads and for RSS from the attributes of the adapter.
+ * OID_GEN_RECEIVE_SCALE_PARAMETERS must be the last entry:
  * AqSetGeneralAttributes takes it out when the adapter has no RSS.
  */
 NDIS_OID AqSupportedOids[] = {
@@ -49,6 +48,8 @@ NDIS_OID AqSupportedOids[] = {
 	OID_802_3_XMIT_MORE_COLLISIONS,
 	OID_PNP_QUERY_POWER,
 	OID_PNP_SET_POWER,
+	OID_PM_PARAMETERS,
+	OID_GEN_LINK_PARAMETERS,
 	OID_TCP_OFFLOAD_PARAMETERS,
 	OID_OFFLOAD_ENCAPSULATION,
 	OID_GEN_RECEIVE_SCALE_PARAMETERS,
@@ -351,41 +352,6 @@ static NDIS_STATUS AqOidQuery(PAQ_ADAPTER Adapter, PNDIS_OID_REQUEST Request)
 	return NDIS_STATUS_SUCCESS;
 }
 
-/*
- * Go to a new power state. To leave D0, the driver stops the chip and
- * tells the firmware to drop the link. To come back, it starts the chip
- * as the first time. Upstream: aq_pci_func.c:379 aq_suspend_common and
- * aq_pci_func.c:400 atl_resume_common.
- */
-static NDIS_STATUS AqSetPower(PAQ_ADAPTER Adapter,
-			      NDIS_DEVICE_POWER_STATE State)
-{
-	NDIS_STATUS status = NDIS_STATUS_SUCCESS;
-	BOOLEAN started = FALSE;
-
-	AqHwLock(Adapter);
-	if (State == NdisDeviceStateD0) {
-		if (Adapter->PowerState != NdisDeviceStateD0) {
-			Adapter->PowerState = NdisDeviceStateD0;
-			if (!AqIsRemoved(Adapter)) {
-				status = AqNicUp(Adapter);
-				started = TRUE;
-			}
-		}
-	} else {
-		if (Adapter->PowerState == NdisDeviceStateD0)
-			AqNicDown(Adapter, NDIS_STATUS_LOW_POWER_STATE, TRUE);
-		Adapter->PowerState = State;
-	}
-	AqHwUnlock(Adapter);
-
-	/* The service work reports the link when it is up again. */
-	if (started)
-		AqIndicateLinkState(Adapter);
-
-	return status;
-}
-
 static NDIS_STATUS AqOidSet(PAQ_ADAPTER Adapter, PNDIS_OID_REQUEST Request)
 {
 	PVOID buffer = Request->DATA.SET_INFORMATION.InformationBuffer;
@@ -462,6 +428,18 @@ static NDIS_STATUS AqOidSet(PAQ_ADAPTER Adapter, PNDIS_OID_REQUEST Request)
 			goto too_short;
 		status = AqSetPower(Adapter,
 				    *(PNDIS_DEVICE_POWER_STATE)buffer);
+		break;
+
+	case OID_PM_PARAMETERS:
+		status = AqOidPmParameters(Adapter, buffer, length, &needed);
+		if (status == NDIS_STATUS_INVALID_LENGTH)
+			goto too_short;
+		break;
+
+	case OID_GEN_LINK_PARAMETERS:
+		status = AqOidLinkParameters(Adapter, buffer, length, &needed);
+		if (status == NDIS_STATUS_INVALID_LENGTH)
+			goto too_short;
 		break;
 
 	case OID_TCP_OFFLOAD_PARAMETERS:

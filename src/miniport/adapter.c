@@ -385,9 +385,9 @@ static ULONG AqQueueCount(PAQ_ADAPTER Adapter, const struct aq_hw_caps_s *Caps)
 }
 
 /*
- * The values of the plan up to step 3: no LRO, PTP, VLAN stripping,
- * flow control or wake-on-LAN. The interrupt is registered: the number
- * of interrupt messages decides the number of receive queues.
+ * The values of the plan up to step 4: no LRO, PTP or VLAN stripping.
+ * The interrupt is registered: the number of interrupt messages decides
+ * the number of receive queues.
  */
 static VOID AqCfgStart(PAQ_ADAPTER Adapter, const struct aq_hw_caps_s *Caps)
 {
@@ -404,7 +404,8 @@ static VOID AqCfgStart(PAQ_ADAPTER Adapter, const struct aq_hw_caps_s *Caps)
 	cfg->rx_itr = 0;
 	cfg->is_rss = Adapter->RxQueues > 1U;
 	cfg->num_rss_queues = Adapter->RxQueues;
-	cfg->fc.req = AQ_NIC_FC_OFF;
+	cfg->fc.req = (enum aq_fc_mode)Adapter->FlowControlKeyword;
+	/* OID_PM_PARAMETERS gives the wake modes before a low power state. */
 	cfg->wol = 0U;
 	cfg->mtu = Adapter->MaxFrame;
 	cfg->link_speed_msk = AQ_CFG_SPEED_MSK & (u32)Caps->link_speed_msk;
@@ -736,14 +737,7 @@ static NDIS_STATUS AqSetGeneralAttributes(PAQ_ADAPTER Adapter)
 	NDIS_RECEIVE_SCALE_CAPABILITIES rss;
 	NDIS_PM_CAPABILITIES pm;
 
-	/* No wake-on-LAN in step 1 of the plan. */
-	NdisZeroMemory(&pm, sizeof(pm));
-	pm.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
-	pm.Header.Revision = NDIS_PM_CAPABILITIES_REVISION_2;
-	pm.Header.Size = NDIS_SIZEOF_NDIS_PM_CAPABILITIES_REVISION_2;
-	pm.MinMagicPacketWakeUp = NdisDeviceStateUnspecified;
-	pm.MinPatternWakeUp = NdisDeviceStateUnspecified;
-	pm.MinLinkChangeWakeUp = NdisDeviceStateUnspecified;
+	AqPowerCapabilities(Adapter, &pm);
 
 	NdisZeroMemory(&gen, sizeof(gen));
 	gen.Header.Type = NDIS_OBJECT_TYPE_MINIPORT_ADAPTER_GENERAL_ATTRIBUTES;
@@ -800,7 +794,13 @@ static NDIS_STATUS AqSetGeneralAttributes(PAQ_ADAPTER Adapter)
 			NDIS_STATISTICS_DIRECTED_BYTES_RCV_SUPPORTED |
 			NDIS_STATISTICS_MULTICAST_BYTES_RCV_SUPPORTED |
 			NDIS_STATISTICS_BROADCAST_BYTES_RCV_SUPPORTED;
-	gen.SupportedPauseFunctions = NdisPauseFunctionsUnsupported;
+	/*
+	 * The firmware 1.x interface has no flow control functions, and the
+	 * link then has no pause frames (link.c, AqUpdateLink).
+	 */
+	gen.SupportedPauseFunctions = Adapter->FwOps->get_flow_control ?
+		NdisPauseFunctionsSendAndReceive :
+		NdisPauseFunctionsUnsupported;
 	gen.AutoNegotiationFlags =
 		NDIS_LINK_STATE_XMIT_LINK_SPEED_AUTO_NEGOTIATED |
 		NDIS_LINK_STATE_RCV_LINK_SPEED_AUTO_NEGOTIATED |
@@ -879,7 +879,6 @@ NDIS_STATUS AqInitializeEx(NDIS_HANDLE NdisMiniportHandle,
 {
 	const struct aq_hw_caps_s *caps = NULL;
 	NDIS_TIMER_CHARACTERISTICS timer;
-	LARGE_INTEGER due;
 	PAQ_ADAPTER adapter;
 	NDIS_STATUS status;
 	ULONG i;
@@ -1016,10 +1015,7 @@ NDIS_STATUS AqInitializeEx(NDIS_HANDLE NdisMiniportHandle,
 		goto fail;
 	}
 
-	/* The first link check comes after 100 ms. */
-	due.QuadPart = -1000000LL;
-	NdisSetTimerObject(adapter->ServiceTimer, due, AQ_SERVICE_PERIOD_MS,
-			   adapter);
+	AqServiceTimerStart(adapter);
 
 	return NDIS_STATUS_SUCCESS;
 
@@ -1149,8 +1145,9 @@ static VOID AqResetWork(PVOID WorkItemContext, NDIS_HANDLE NdisIoWorkItemHandle)
 	    adapter->PowerState == NdisDeviceStateD0) {
 		AqNicDown(adapter, NDIS_STATUS_RESET_IN_PROGRESS, FALSE);
 		aq_utils_obj_clear(&adapter->Hw.flags, AQ_HW_FLAG_ERR_HW);
+		adapter->StartFailed = FALSE;
 		status = AqNicUp(adapter);
-		AqIndicateLinkState(adapter);
+		adapter->LinkStateDirty = TRUE;
 	}
 	KeReleaseMutex(&adapter->HwMutex, FALSE);
 
