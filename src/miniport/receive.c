@@ -25,23 +25,20 @@
 #define AQ_ETHERTYPE_IPV4 0x0800U
 #define AQ_ETHERTYPE_IPV6 0x86DDU
 
-static NDIS_STATUS AqRxQueueAllocate(PAQ_ADAPTER Adapter, AQ_RX_QUEUE *Queue,
-				     ULONG Index)
+/* Index is the ring of the chip, and Vector is its interrupt vector. */
+NDIS_STATUS AqRxQueueAllocate(PAQ_ADAPTER Adapter, AQ_RX_QUEUE *Queue,
+			      ULONG Index, ULONG Vector)
 {
 	NDIS_STATUS status;
 	UINT bytes;
 	ULONG i;
 
-	/*
-	 * With one traffic class, the ring of the vector n is the ring n
-	 * (aq_nic.h, AQ_NIC_CFG_TCVEC2RING).
-	 */
-	Queue->RingParam.vec_idx = Index;
+	Queue->RingParam.vec_idx = Vector;
 	Queue->RingParam.cpu = 0U;
 
 	status = AqAllocRing(Adapter, &Queue->Ring, &Queue->DescMemory, Index,
 			     AQ_RX_DESC_COUNT, Adapter->Cfg.aq_hw_caps->rxd_size,
-			     ATL_RING_RX);
+			     0, ATL_RING_RX);
 	if (status != NDIS_STATUS_SUCCESS)
 		return status;
 
@@ -103,43 +100,51 @@ NDIS_STATUS AqRxAllocate(PAQ_ADAPTER Adapter)
 	if (!Adapter->NblPool)
 		return NDIS_STATUS_RESOURCES;
 
+	/*
+	 * With one traffic class, the ring of the vector n is the ring n
+	 * (aq_nic.h, AQ_NIC_CFG_TCVEC2RING).
+	 */
 	for (i = 0; i < Adapter->RxQueues; i++) {
-		status = AqRxQueueAllocate(Adapter, &Adapter->Rx[i], i);
+		status = AqRxQueueAllocate(Adapter, &Adapter->Rx[i], i, i);
 		if (status != NDIS_STATUS_SUCCESS)
 			return status;
 	}
 	return NDIS_STATUS_SUCCESS;
 }
 
+VOID AqRxQueueFree(PAQ_ADAPTER Adapter, AQ_RX_QUEUE *Queue)
+{
+	ULONG i;
+
+	if (Queue->Buffers) {
+		for (i = 0; i < AQ_RX_BUFFER_COUNT; i++) {
+			AQ_RX_BUFFER *buffer = &Queue->Buffers[i];
+
+			if (buffer->Nbl)
+				NdisFreeNetBufferList(buffer->Nbl);
+			if (buffer->Mdl)
+				NdisFreeMdl(buffer->Mdl);
+		}
+		NdisFreeMemory(Queue->Buffers, 0, 0);
+		Queue->Buffers = NULL;
+	}
+	Queue->Free = NULL;
+	Queue->FreeCount = 0;
+	Queue->FrameHead = NULL;
+	Queue->FrameTail = NULL;
+
+	AqFreeBuffers(Adapter, Queue->Chunk, AQ_RX_CHUNKS);
+	AqFreeRing(Adapter, &Queue->Ring, &Queue->DescMemory);
+}
+
 /* Windows holds no buffer when NDIS halts the adapter. */
 VOID AqRxFree(PAQ_ADAPTER Adapter)
 {
 	ULONG q;
-	ULONG i;
 
-	for (q = 0; q < AQ_MAX_QUEUES; q++) {
-		AQ_RX_QUEUE *queue = &Adapter->Rx[q];
-
-		if (queue->Buffers) {
-			for (i = 0; i < AQ_RX_BUFFER_COUNT; i++) {
-				AQ_RX_BUFFER *buffer = &queue->Buffers[i];
-
-				if (buffer->Nbl)
-					NdisFreeNetBufferList(buffer->Nbl);
-				if (buffer->Mdl)
-					NdisFreeMdl(buffer->Mdl);
-			}
-			NdisFreeMemory(queue->Buffers, 0, 0);
-			queue->Buffers = NULL;
-		}
-		queue->Free = NULL;
-		queue->FreeCount = 0;
-		queue->FrameHead = NULL;
-		queue->FrameTail = NULL;
-
-		AqFreeBuffers(Adapter, queue->Chunk, AQ_RX_CHUNKS);
-		AqFreeRing(Adapter, &queue->Ring, &queue->DescMemory);
-	}
+	for (q = 0; q < AQ_MAX_QUEUES; q++)
+		AqRxQueueFree(Adapter, &Adapter->Rx[q]);
+	AqPtpFree(Adapter);
 
 	if (Adapter->NblPool) {
 		NdisFreeNetBufferListPool(Adapter->NblPool);
@@ -278,7 +283,7 @@ static PVOID AqRxChecksumInfo(PAQ_ADAPTER Adapter, const UCHAR *Frame,
 
 /* Make the NET_BUFFER_LIST of the first buffer describe the frame. */
 static VOID AqRxPrepare(PAQ_ADAPTER Adapter, AQ_RX_BUFFER *Head, ULONG Length,
-			const struct aq_ring_buff_s *First)
+			const struct aq_ring_buff_s *First, ULONG64 Timestamp)
 {
 	PNET_BUFFER_LIST nbl = Head->Nbl;
 	PNET_BUFFER nb = NET_BUFFER_LIST_FIRST_NB(nbl);
@@ -301,6 +306,10 @@ static VOID AqRxPrepare(PAQ_ADAPTER Adapter, AQ_RX_BUFFER *Head, ULONG Length,
 	 */
 	NET_BUFFER_LIST_INFO(nbl, NetBufferListHashValue) = NULL;
 	NET_BUFFER_LIST_INFO(nbl, NetBufferListHashInfo) = NULL;
+
+	/* 0 is "no timestamp": each frame of a ring that is not for PTP. */
+	if (Adapter->Ptp.On)
+		AqPtpStamp(nbl, Timestamp);
 }
 
 /*
@@ -313,6 +322,7 @@ static PNET_BUFFER_LIST AqRxAdd(AQ_RX_QUEUE *Queue, AQ_RX_BUFFER *Buffer,
 {
 	PAQ_ADAPTER adapter = Queue->Adapter;
 	AQ_RX_BUFFER *head;
+	ULONG64 timestamp = 0;
 	ULONG length;
 
 	Buffer->Next = NULL;
@@ -366,7 +376,32 @@ static PNET_BUFFER_LIST AqRxAdd(AQ_RX_QUEUE *Queue, AQ_RX_BUFFER *Buffer,
 		return NULL;
 	}
 
-	AqRxPrepare(adapter, head, length, &Queue->FrameFirst);
+	/*
+	 * The PTP ring: the chip put the receive timestamp after the frame
+	 * (aq_ring.c:679, __aq_ring_rx_clean). Upstream reads it only from
+	 * the first buffer, and a PTP message is much shorter than one
+	 * buffer. So a frame of this ring in more than one buffer is an
+	 * error.
+	 */
+	if (Queue->Ptp) {
+		ULONG cut = 0;
+
+		if (!head->Next)
+			cut = AqPtpRxTimestamp(adapter, head->Va, length,
+					       &timestamp);
+		if (head->Next || cut > length ||
+		    length - cut < AQ_ETH_HEADER) {
+			InterlockedIncrement64((LONG64 *)&adapter->Counters.RxErrors);
+			AqRxRecycleFrame(Queue, head);
+			return NULL;
+		}
+		if (cut) {
+			length -= cut;
+			NdisAdjustMdlLength(head->Mdl, length);
+		}
+	}
+
+	AqRxPrepare(adapter, head, length, &Queue->FrameFirst, timestamp);
 	return head->Nbl;
 }
 

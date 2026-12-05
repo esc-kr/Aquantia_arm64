@@ -99,6 +99,9 @@ static BOOLEAN AqUpdateLink(PAQ_ADAPTER Adapter)
 
 	Adapter->HwOps->hw_interrupt_moderation_set(hw);
 
+	/* The PTP filters of Atlantic 2, and the delays for the new speed. */
+	AqPtpLinkChange(Adapter, mbps, (BOOLEAN)hw->aq_link_status.full_duplex);
+
 	/*
 	 * "Driver has to update flow control settings on RX block on any
 	 * link event" (aq_nic.c:196).
@@ -318,6 +321,7 @@ VOID AqServiceWork(PVOID WorkItemContext, NDIS_HANDLE NdisIoWorkItemHandle)
 		AqIndicateLinkState(adapter);
 
 	AqTxWatch(adapter);
+	AqPtpTxWatch(adapter);
 
 	AqWorkDone(&adapter->ServiceWork);
 }

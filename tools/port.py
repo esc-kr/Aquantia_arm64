@@ -94,7 +94,8 @@ class Upstream:
                 i += 1
                 continue
             k = j
-            while lines[k] != "}":
+            # One Upstream function ends with "};" (hw_atl_llh.c:1032).
+            while lines[k] not in ("}", "};"):
                 k += 1
             found.setdefault(m.group(1), (i, k))
             i = k + 1

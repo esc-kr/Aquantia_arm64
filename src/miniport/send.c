@@ -4,10 +4,12 @@
  *
  * Each frame is copied to the buffers that belong to its descriptors, so
  * the driver gives a NET_BUFFER_LIST back to Windows when the last frame
- * of the list is in the ring. Frames wait in a queue while the ring is
- * full. A frame that is longer than one buffer uses more than one
- * descriptor, and a large send frame has a context descriptor before
- * its data.
+ * of the list is in the ring. The one exception is a list with a PTP
+ * frame as its first frame, which also waits for the send timestamp of
+ * that frame (ptp.c, AQ_TX_HOLD in miniport.h). Frames wait in a queue
+ * while the ring is full. A frame that is longer than
+ * one buffer uses more than one descriptor, and a large send frame has
+ * a context descriptor before its data.
  *
  * Upstream: aq_nic.c:703 aq_nic_map_skb, aq_nic.c:907 aq_nic_xmit and
  * aq_ring.c:285 aq_ring_tx_clean do the same work for Linux, with mapped
@@ -22,35 +24,6 @@
 #define AQ_ETHERTYPE_IPV4 0x0800U
 #define AQ_ETHERTYPE_IPV6 0x86DDU
 #define AQ_IPPROTO_TCP 6U
-
-typedef struct _AQ_NBL_LIST {
-	PNET_BUFFER_LIST Head;
-	PNET_BUFFER_LIST Tail;
-	ULONG Count;
-} AQ_NBL_LIST;
-
-/* What Windows asks for the frames of one NET_BUFFER_LIST. */
-typedef struct _AQ_TX_INFO {
-	NDIS_STATUS Status;	/* not success: do not send the frames */
-	BOOLEAN Lso;
-	BOOLEAN Ipv6;		/* large send: the IP version */
-	ULONG Mss;
-	ULONG TcpOffset;	/* large send: the start of the TCP header */
-	BOOLEAN IpCso;
-	BOOLEAN TcpCso;
-	BOOLEAN UdpCso;
-} AQ_TX_INFO;
-
-static VOID AqListAppend(AQ_NBL_LIST *List, PNET_BUFFER_LIST Nbl)
-{
-	NET_BUFFER_LIST_NEXT_NBL(Nbl) = NULL;
-	if (List->Tail)
-		NET_BUFFER_LIST_NEXT_NBL(List->Tail) = Nbl;
-	else
-		List->Head = Nbl;
-	List->Tail = Nbl;
-	List->Count++;
-}
 
 /*
  * Microsoft, "Offloading the segmentation of large TCP packets": when a
@@ -72,8 +45,7 @@ static VOID AqTxLsoComplete(PNET_BUFFER_LIST Nbl)
 }
 
 /* Give the lists back to Windows. No lock is held. */
-static VOID AqTxComplete(PAQ_ADAPTER Adapter, AQ_NBL_LIST *List,
-			 BOOLEAN AtDispatch)
+VOID AqTxComplete(PAQ_ADAPTER Adapter, AQ_NBL_LIST *List, BOOLEAN AtDispatch)
 {
 	PNET_BUFFER_LIST nbl;
 
@@ -160,13 +132,13 @@ static ULONG AqTxNeed(ULONG Length, const AQ_TX_INFO *Info)
  * The result is FALSE when Windows cannot give an address for a part of
  * the frame.
  */
-static BOOLEAN AqTxCopy(PAQ_ADAPTER Adapter, PNET_BUFFER Nb, unsigned int Slot,
-			ULONG Length)
+static BOOLEAN AqTxCopy(const AQ_TX_TARGET *Target, PNET_BUFFER Nb,
+			unsigned int Slot, ULONG Length)
 {
-	struct aq_ring_s *ring = &Adapter->TxRing;
+	struct aq_ring_s *ring = Target->Ring;
 	PMDL mdl = NET_BUFFER_CURRENT_MDL(Nb);
 	ULONG skip = NET_BUFFER_CURRENT_MDL_OFFSET(Nb);
-	PUCHAR dst = Adapter->TxBufferVa[Slot];
+	PUCHAR dst = Target->BufferVa[Slot];
 	ULONG room = AQ_BUFFER_SIZE;
 	ULONG left = Length;
 
@@ -205,7 +177,7 @@ static BOOLEAN AqTxCopy(PAQ_ADAPTER Adapter, PNET_BUFFER Nb, unsigned int Slot,
 
 			if (!room) {
 				Slot = aq_ring_next_dx(ring, Slot);
-				dst = Adapter->TxBufferVa[Slot];
+				dst = Target->BufferVa[Slot];
 				room = AQ_BUFFER_SIZE;
 			}
 		}
@@ -346,20 +318,20 @@ static NDIS_STATUS AqTxLsoHeaders(PUCHAR Frame, ULONG Length,
 }
 
 /*
- * Put one frame into the ring. TxLock is held, and the ring has the
- * descriptors that AqTxNeed counts. The descriptors get the values that
- * aq_nic_map_skb gives them.
+ * Put one frame into the ring of Target. TxLock is held, and the ring
+ * has the descriptors that AqTxNeed counts. The descriptors get the
+ * values that aq_nic_map_skb gives them.
  */
-static NDIS_STATUS AqTxFrame(PAQ_ADAPTER Adapter, PNET_BUFFER Nb,
-			     const AQ_TX_INFO *Info)
+NDIS_STATUS AqTxFrame(PAQ_ADAPTER Adapter, const AQ_TX_TARGET *Target,
+		      PNET_BUFFER Nb, const AQ_TX_INFO *Info)
 {
-	struct aq_ring_s *ring = &Adapter->TxRing;
+	struct aq_ring_s *ring = Target->Ring;
 	struct aq_ring_buff_s *buff;
 	ULONG length = NET_BUFFER_DATA_LENGTH(Nb);
 	unsigned int first = ring->sw_tail;
 	unsigned int data = Info->Lso ? aq_ring_next_dx(ring, first) : first;
 	unsigned int slot = data;
-	PUCHAR frame = Adapter->TxBufferVa[data];
+	PUCHAR frame = Target->BufferVa[data];
 	NDIS_STATUS status;
 	ULONG frags = 0;
 	ULONG left;
@@ -367,7 +339,7 @@ static NDIS_STATUS AqTxFrame(PAQ_ADAPTER Adapter, PNET_BUFFER Nb,
 	ULONG l4 = 0;
 
 	/* Nothing is in the ring when the copy fails. */
-	if (!AqTxCopy(Adapter, Nb, data, length))
+	if (!AqTxCopy(Target, Nb, data, length))
 		return NDIS_STATUS_RESOURCES;
 
 	if (Info->Lso) {
@@ -404,7 +376,7 @@ static NDIS_STATUS AqTxFrame(PAQ_ADAPTER Adapter, PNET_BUFFER Nb,
 		buff = &ring->buff_ring[slot];
 		buff->flags = 0U;
 		buff->len = part;
-		buff->pa = Adapter->TxBufferPa[slot];
+		buff->pa = Target->BufferPa[slot];
 		if (slot == data) {
 			buff->len_pkt = length;
 			buff->is_sop = 1U;
@@ -426,6 +398,20 @@ static NDIS_STATUS AqTxFrame(PAQ_ADAPTER Adapter, PNET_BUFFER Nb,
 			break;
 		}
 		slot = aq_ring_next_dx(ring, slot);
+	}
+
+	/*
+	 * Atlantic 2 gives the send timestamp in the descriptor of a frame
+	 * that asks for it: aq_nic.c:830, aq_nic_map_skb.
+	 */
+	if (Target->Ptp && Adapter->HwOps->enable_ptp &&
+	    Adapter->HwOps->hw_get_clk_sel) {
+		s32 clk_sel = (s32)Adapter->HwOps->hw_get_clk_sel(&Adapter->Hw);
+
+		if (clk_sel >= 0) {
+			buff->request_ts = 1U;
+			buff->clk_sel = (u32)clk_sel;
+		}
 	}
 
 	/*
@@ -455,11 +441,23 @@ static NDIS_STATUS AqTxCheckLength(PAQ_ADAPTER Adapter, ULONG Length,
 /*
  * Move frames from the queue to the ring while the ring has space. A
  * list with all its frames in the ring goes to Done. TxLock is held.
+ *
+ * With PTP on, the PTP frames go to the PTP send ring, as aq_main.c:97
+ * aq_ndev_start_xmit sends them: "We have to push even general 320 port
+ * messages to the ptp queue explicitly. This is a limitation of current
+ * firmware and hardware PTP design of the chip. Otherwise ptp stream
+ * will fail to sync".
  */
 static VOID AqTxDrain(PAQ_ADAPTER Adapter, AQ_NBL_LIST *Done)
 {
 	struct aq_ring_s *ring = &Adapter->TxRing;
+	AQ_TX_TARGET target;
 	PNET_BUFFER_LIST nbl;
+
+	target.Ring = ring;
+	target.BufferVa = Adapter->TxBufferVa;
+	target.BufferPa = Adapter->TxBufferPa;
+	target.Ptp = FALSE;
 
 	while ((nbl = Adapter->TxQueueHead) != NULL) {
 		PNET_BUFFER nb = AQ_TX_NEXT_NB(nbl);
@@ -472,7 +470,23 @@ static VOID AqTxDrain(PAQ_ADAPTER Adapter, AQ_NBL_LIST *Done)
 			NDIS_STATUS status;
 
 			status = AqTxCheckLength(Adapter, length, &info);
-			if (status == NDIS_STATUS_SUCCESS) {
+			if (status == NDIS_STATUS_SUCCESS && Adapter->Ptp.On &&
+			    !info.Lso && AqPtpIsPtpFrame(nb)) {
+				/*
+				 * A PTP frame goes to the PTP send ring
+				 * (ptp.c). The list waits for the send
+				 * timestamp of its first frame: "the hardware
+				 * timestamp corresponding to the first
+				 * NET_BUFFER in the NBL should be attached to
+				 * the NBL" (Microsoft, "Attaching timestamps
+				 * to packets").
+				 */
+				BOOLEAN first = (BOOLEAN)(
+					nb == NET_BUFFER_LIST_FIRST_NB(nbl));
+
+				status = AqPtpTxSend(Adapter, first ? nbl : NULL,
+						     nb, &info, Done);
+			} else if (status == NDIS_STATUS_SUCCESS) {
 				ULONG need = AqTxNeed(length, &info);
 
 				if (aq_ring_avail_dx(ring) < need) {
@@ -480,7 +494,7 @@ static VOID AqTxDrain(PAQ_ADAPTER Adapter, AQ_NBL_LIST *Done)
 					if (aq_ring_avail_dx(ring) < need)
 						return;
 				}
-				status = AqTxFrame(Adapter, nb, &info);
+				status = AqTxFrame(Adapter, &target, nb, &info);
 			}
 
 			if (status != NDIS_STATUS_SUCCESS) {
@@ -495,7 +509,12 @@ static VOID AqTxDrain(PAQ_ADAPTER Adapter, AQ_NBL_LIST *Done)
 		Adapter->TxQueueHead = NET_BUFFER_LIST_NEXT_NBL(nbl);
 		if (!Adapter->TxQueueHead)
 			Adapter->TxQueueTail = NULL;
-		AqListAppend(Done, nbl);
+
+		/* A list that waits for its timestamp stays with ptp.c. */
+		if (AqTxRelease(nbl, AQ_TX_HOLD_QUEUE))
+			AqListAppend(Done, nbl);
+		else
+			NET_BUFFER_LIST_NEXT_NBL(nbl) = NULL;
 	}
 }
 
@@ -533,6 +552,16 @@ VOID AqSendNetBufferLists(NDIS_HANDLE MiniportAdapterContext,
 		     nbl = NET_BUFFER_LIST_NEXT_NBL(nbl)) {
 			NET_BUFFER_LIST_STATUS(nbl) = NDIS_STATUS_SUCCESS;
 			AQ_TX_NEXT_NB(nbl) = NET_BUFFER_LIST_FIRST_NB(nbl);
+			AQ_TX_HOLD(nbl) = AQ_TX_HOLD_QUEUE;
+			/*
+			 * 0 is "no timestamp": "the miniport should set
+			 * the timestamp it attaches to the NBL to zero"
+			 * (Microsoft, "Attaching timestamps to packets").
+			 * ptp.c writes the timestamp when the chip gives
+			 * one.
+			 */
+			if (adapter->Ptp.On)
+				AqPtpStamp(nbl, 0);
 			last = nbl;
 			count++;
 		}
@@ -585,7 +614,11 @@ VOID AqCancelSend(NDIS_HANDLE MiniportAdapterContext, PVOID CancelId)
 
 		if (NDIS_GET_NET_BUFFER_LIST_CANCEL_ID(nbl) == CancelId) {
 			NET_BUFFER_LIST_STATUS(nbl) = NDIS_STATUS_SEND_ABORTED;
-			AqListAppend(&done, nbl);
+			/* A list that waits for its timestamp stays with ptp.c. */
+			if (AqTxRelease(nbl, AQ_TX_HOLD_QUEUE))
+				AqListAppend(&done, nbl);
+			else
+				NET_BUFFER_LIST_NEXT_NBL(nbl) = NULL;
 		} else {
 			AqListAppend(&keep, nbl);
 		}
@@ -604,17 +637,22 @@ VOID AqTxAbort(PAQ_ADAPTER Adapter, NDIS_STATUS Status)
 	BOOLEAN dispatch = AqAtDispatch();
 	AQ_NBL_LIST done = { 0 };
 	PNET_BUFFER_LIST nbl;
+	PNET_BUFFER_LIST next;
 
 	AqLock(&Adapter->TxLock, dispatch);
 
-	done.Head = Adapter->TxQueueHead;
-	done.Tail = Adapter->TxQueueTail;
+	for (nbl = Adapter->TxQueueHead; nbl; nbl = next) {
+		next = NET_BUFFER_LIST_NEXT_NBL(nbl);
+
+		NET_BUFFER_LIST_STATUS(nbl) = Status;
+		/* A list that waits for its timestamp stays with ptp.c. */
+		if (AqTxRelease(nbl, AQ_TX_HOLD_QUEUE))
+			AqListAppend(&done, nbl);
+		else
+			NET_BUFFER_LIST_NEXT_NBL(nbl) = NULL;
+	}
 	Adapter->TxQueueHead = NULL;
 	Adapter->TxQueueTail = NULL;
-	for (nbl = done.Head; nbl; nbl = NET_BUFFER_LIST_NEXT_NBL(nbl)) {
-		NET_BUFFER_LIST_STATUS(nbl) = Status;
-		done.Count++;
-	}
 
 	AqUnlock(&Adapter->TxLock, dispatch);
 

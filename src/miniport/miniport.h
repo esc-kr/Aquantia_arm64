@@ -13,6 +13,7 @@
 
 #include "aq_hw.h"
 #include "hw_atl_b0.h"
+#include "hw_atl_utils.h"
 
 /*
  * aq_compat.h switches off three warnings for the Upstream code. The
@@ -84,6 +85,19 @@
 
 #define AQ_SERVICE_PERIOD_MS 1000
 
+/*
+ * PTP (ptp.c). The PTP send ring is small: a PTP message is short, and
+ * the chip sends it at once. A frame waits for its send timestamp for
+ * at most AQ_PTP_WAIT_PERIODS service periods.
+ */
+#define AQ_PTP_TX_DESC_COUNT 64U
+#define AQ_PTP_TX_CHUNKS (AQ_PTP_TX_DESC_COUNT / AQ_CHUNK_BUFFERS)
+#define AQ_PTP_WAIT_COUNT AQ_PTP_TX_DESC_COUNT
+#define AQ_PTP_WAIT_PERIODS 2U
+
+/* The same number as Upstream: aq_ptp.c:29 PTP_UDP_FILTERS_CNT. */
+#define AQ_PTP_FILTERS 4U
+
 /* Service periods with frames in the queue and no progress of the chip. */
 #define AQ_TX_STALL_LIMIT 3U
 
@@ -124,7 +138,8 @@ typedef struct _AQ_RX_BUFFER {
 /*
  * One receive queue: one ring of the chip with its buffers. The queue
  * with the index n uses the ring n and the interrupt vector n of the
- * chip. Lock guards all members.
+ * chip. The PTP receive queue (AQ_PTP) has a ring and a vector of its
+ * own. Lock guards all members.
  */
 typedef struct _AQ_RX_QUEUE {
 	struct _AQ_ADAPTER *Adapter;
@@ -148,7 +163,89 @@ typedef struct _AQ_RX_QUEUE {
 	/* RSS: where the DPC of this queue must run. Interrupt lock. */
 	BOOLEAN HasProcessor;
 	GROUP_AFFINITY Affinity;
+
+	/* The PTP ring: the chip puts a timestamp after each frame. */
+	BOOLEAN Ptp;
 } AQ_RX_QUEUE;
+
+/* A list of NET_BUFFER_LISTs that the driver gives back to Windows. */
+typedef struct _AQ_NBL_LIST {
+	PNET_BUFFER_LIST Head;
+	PNET_BUFFER_LIST Tail;
+	ULONG Count;
+} AQ_NBL_LIST;
+
+/* What Windows asks for the frames of one NET_BUFFER_LIST. */
+typedef struct _AQ_TX_INFO {
+	NDIS_STATUS Status;	/* not success: do not send the frames */
+	BOOLEAN Lso;
+	BOOLEAN Ipv6;		/* large send: the IP version */
+	ULONG Mss;
+	ULONG TcpOffset;	/* large send: the start of the TCP header */
+	BOOLEAN IpCso;
+	BOOLEAN TcpCso;
+	BOOLEAN UdpCso;
+} AQ_TX_INFO;
+
+/* A send ring with the buffers of its descriptors. */
+typedef struct _AQ_TX_TARGET {
+	struct aq_ring_s *Ring;
+	PUCHAR *BufferVa;
+	u64 *BufferPa;
+	BOOLEAN Ptp;		/* the PTP send ring */
+} AQ_TX_TARGET;
+
+/*
+ * A frame in the PTP send ring that has no send timestamp yet. Nbl is
+ * the list that waits for the timestamp. It is NULL when the wait of
+ * the list is over, or when the frame is not the first frame of its
+ * list.
+ */
+typedef struct _AQ_PTP_WAIT {
+	PNET_BUFFER_LIST Nbl;
+	ULONG Tick;		/* AQ_PTP.Tick when the frame went to the ring */
+} AQ_PTP_WAIT;
+
+/*
+ * PTP: the hardware timestamps of NDIS packet timestamping. The members
+ * that follow On are in use only when On is set.
+ */
+typedef struct _AQ_PTP {
+	BOOLEAN Keyword;	/* *PtpHardwareTimestamp */
+	BOOLEAN Supported;	/* the adapter can make timestamps */
+	BOOLEAN On;		/* Supported and Keyword; fixed after the start */
+	ULONG Vector;		/* the vector of the chip for the PTP rings */
+
+	/*
+	 * Delays of the chip in ns, for each link speed and for this link.
+	 * TxLock guards OffsetEgress, and Rx.Lock guards OffsetIngress.
+	 */
+	struct hw_atl_ptp_offset Offsets;
+	LONG OffsetEgress;
+	LONG OffsetIngress;
+
+	/* Send. TxLock guards these members. */
+	struct aq_ring_s TxRing;
+	AQ_MEMORY TxDescMemory;
+	AQ_MEMORY TxChunk[AQ_PTP_TX_CHUNKS];
+	PUCHAR TxBufferVa[AQ_PTP_TX_DESC_COUNT];
+	u64 TxBufferPa[AQ_PTP_TX_DESC_COUNT];
+	AQ_PTP_WAIT Wait[AQ_PTP_WAIT_COUNT];	/* in the order of the sends */
+	ULONG WaitHead;
+	ULONG WaitCount;
+	ULONG Tick;		/* counts the service periods */
+
+	/* Atlantic 1: the ring in which the chip gives the send timestamps. */
+	struct aq_ring_s HwtsRing;
+	AQ_MEMORY HwtsMemory;
+
+	/*
+	 * Receive: the frames that the filters select. Rx.RingParam has
+	 * the vector of all PTP rings. HwMutex guards UdpFilter.
+	 */
+	AQ_RX_QUEUE Rx;
+	struct aq_rx_filter_l3l4 UdpFilter[AQ_PTP_FILTERS];
+} AQ_PTP;
 
 /*
  * Work that runs at PASSIVE_LEVEL, at most one time in the queue.
@@ -265,6 +362,8 @@ typedef struct _AQ_ADAPTER {
 	PROCESSOR_NUMBER RssProcessors[AQ_MAX_QUEUES];
 	ULONG RssUsed;		/* processors in RssProcessors */
 
+	AQ_PTP Ptp;
+
 	AQ_COUNTERS Counters;
 } AQ_ADAPTER, *PAQ_ADAPTER;
 
@@ -317,6 +416,35 @@ static __inline BOOLEAN AqAtDispatch(VOID)
 	return (BOOLEAN)(KeGetCurrentIrql() >= DISPATCH_LEVEL);
 }
 
+static __inline VOID AqListAppend(AQ_NBL_LIST *List, PNET_BUFFER_LIST Nbl)
+{
+	NET_BUFFER_LIST_NEXT_NBL(Nbl) = NULL;
+	if (List->Tail)
+		NET_BUFFER_LIST_NEXT_NBL(List->Tail) = Nbl;
+	else
+		List->Head = Nbl;
+	List->Tail = Nbl;
+	List->Count++;
+}
+
+/*
+ * Two things can keep a send list with the driver: the list is in the
+ * send queue, and the list waits for the send timestamp of its first
+ * frame (ptp.c). The list goes back to Windows when the two are gone.
+ * TxLock guards the value.
+ */
+#define AQ_TX_HOLD(Nbl) \
+	(*(ULONG_PTR *)&NET_BUFFER_LIST_MINIPORT_RESERVED(Nbl)[1])
+#define AQ_TX_HOLD_QUEUE ((ULONG_PTR)1)
+#define AQ_TX_HOLD_STAMP ((ULONG_PTR)2)
+
+/* Take one of the two away. TRUE: the list can go back to Windows. */
+static __inline BOOLEAN AqTxRelease(PNET_BUFFER_LIST Nbl, ULONG_PTR Hold)
+{
+	AQ_TX_HOLD(Nbl) &= ~Hold;
+	return (BOOLEAN)(AQ_TX_HOLD(Nbl) == 0);
+}
+
 /* adapter.c */
 MINIPORT_INITIALIZE AqInitializeEx;
 MINIPORT_HALT AqHaltEx;
@@ -340,7 +468,8 @@ NDIS_STATUS AqAllocBuffers(PAQ_ADAPTER Adapter, AQ_MEMORY *Chunks,
 VOID AqFreeBuffers(PAQ_ADAPTER Adapter, AQ_MEMORY *Chunks, ULONG ChunkCount);
 NDIS_STATUS AqAllocRing(PAQ_ADAPTER Adapter, struct aq_ring_s *Ring,
 			AQ_MEMORY *DescMemory, ULONG Index, ULONG Count,
-			ULONG DescSize, enum atl_ring_type Type);
+			ULONG DescSize, ULONG ExtraBytes,
+			enum atl_ring_type Type);
 VOID AqFreeRing(PAQ_ADAPTER Adapter, struct aq_ring_s *Ring,
 		AQ_MEMORY *DescMemory);
 
@@ -375,11 +504,17 @@ MINIPORT_CANCEL_SEND AqCancelSend;
 VOID AqTxService(PAQ_ADAPTER Adapter);
 VOID AqTxWatch(PAQ_ADAPTER Adapter);
 VOID AqTxAbort(PAQ_ADAPTER Adapter, NDIS_STATUS Status);
+VOID AqTxComplete(PAQ_ADAPTER Adapter, AQ_NBL_LIST *List, BOOLEAN AtDispatch);
+NDIS_STATUS AqTxFrame(PAQ_ADAPTER Adapter, const AQ_TX_TARGET *Target,
+		      PNET_BUFFER Nb, const AQ_TX_INFO *Info);
 
 /* receive.c */
 MINIPORT_RETURN_NET_BUFFER_LISTS AqReturnNetBufferLists;
 NDIS_STATUS AqRxAllocate(PAQ_ADAPTER Adapter);
 VOID AqRxFree(PAQ_ADAPTER Adapter);
+NDIS_STATUS AqRxQueueAllocate(PAQ_ADAPTER Adapter, AQ_RX_QUEUE *Queue,
+			      ULONG Index, ULONG Vector);
+VOID AqRxQueueFree(PAQ_ADAPTER Adapter, AQ_RX_QUEUE *Queue);
 VOID AqRxRingReset(AQ_RX_QUEUE *Queue);
 int AqRxFill(AQ_RX_QUEUE *Queue);
 BOOLEAN AqReceive(AQ_RX_QUEUE *Queue, ULONG Budget);
@@ -406,5 +541,30 @@ NDIS_SUPPORTED_PAUSE_FUNCTIONS AqPauseFunctions(ULONG FlowControl);
 NDIS_STATUS AqOidLinkParameters(PAQ_ADAPTER Adapter, PVOID Buffer,
 				ULONG Length, PULONG Needed);
 ULONG64 AqMaxLinkSpeed(PAQ_ADAPTER Adapter);
+
+/* ptp.c */
+BOOLEAN AqPtpWanted(PAQ_ADAPTER Adapter, const struct aq_hw_caps_s *Caps);
+VOID AqPtpPrepare(PAQ_ADAPTER Adapter);
+NDIS_STATUS AqPtpAllocate(PAQ_ADAPTER Adapter);
+VOID AqPtpFree(PAQ_ADAPTER Adapter);
+VOID AqPtpIndicate(PAQ_ADAPTER Adapter);
+int AqPtpInit(PAQ_ADAPTER Adapter);
+int AqPtpStart(PAQ_ADAPTER Adapter);
+VOID AqPtpStop(PAQ_ADAPTER Adapter);
+VOID AqPtpDown(PAQ_ADAPTER Adapter, BOOLEAN WasUp);
+VOID AqPtpFilters(PAQ_ADAPTER Adapter, BOOLEAN Enable);
+VOID AqPtpLinkChange(PAQ_ADAPTER Adapter, ULONG Mbps, BOOLEAN FullDuplex);
+BOOLEAN AqPtpIsPtpFrame(PNET_BUFFER Nb);
+VOID AqPtpStamp(PNET_BUFFER_LIST Nbl, ULONG64 Timestamp);
+NDIS_STATUS AqPtpTxSend(PAQ_ADAPTER Adapter, PNET_BUFFER_LIST Nbl,
+			PNET_BUFFER Nb, const AQ_TX_INFO *Info,
+			AQ_NBL_LIST *Done);
+VOID AqPtpTxService(PAQ_ADAPTER Adapter);
+VOID AqPtpTxWatch(PAQ_ADAPTER Adapter);
+VOID AqPtpTxFlush(PAQ_ADAPTER Adapter, BOOLEAN Reset);
+ULONG AqPtpRxTimestamp(PAQ_ADAPTER Adapter, PUCHAR Frame, ULONG Length,
+		       PULONG64 Timestamp);
+NDIS_STATUS AqOidCrossTimestamp(PAQ_ADAPTER Adapter, PVOID Buffer,
+				ULONG Length, PULONG Needed);
 
 #endif /* AQ_MINIPORT_H */

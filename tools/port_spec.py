@@ -21,6 +21,7 @@ BASE = "drivers/net/ethernet/aquantia/atlantic"
 UPSTREAM_FILES = """
 aq_cfg.h aq_common.h aq_hw.h aq_hw_utils.c aq_hw_utils.h aq_nic.c aq_nic.h
 aq_ring.c aq_ring.h aq_rss.h aq_utils.h aq_vec.c aq_pci_func.c aq_pci_func.h
+aq_ptp.h
 hw_atl/hw_atl_b0.c hw_atl/hw_atl_b0.h hw_atl/hw_atl_b0_internal.h
 hw_atl/hw_atl_llh.c hw_atl/hw_atl_llh.h hw_atl/hw_atl_llh_internal.h
 hw_atl/hw_atl_utils.c hw_atl/hw_atl_utils.h hw_atl/hw_atl_utils_fw2x.c
@@ -105,7 +106,7 @@ AQ_STATIC_ASSERT(offsetof(struct fw_interface_out, trace) == 2048);
 AQ_HW_H = {
     "out": "aq_hw.h",
     "sources": "aq_hw.h aq_cfg.h aq_common.h aq_rss.h aq_nic.h aq_ring.h "
-               "aq_hw_utils.h aq_pci_func.h",
+               "aq_hw_utils.h aq_pci_func.h aq_ptp.h",
     "parts": [
         ("text", """
 #ifndef AQ_HW_H
@@ -137,6 +138,7 @@ struct aq_nic_s;
         ("lines", "aq_hw.h", 222, 439),
         ("lines", "aq_hw_utils.h", 19, 41),
         ("lines", "aq_pci_func.h", 16, 21),
+        ("lines", "aq_ptp.h", 75, 75),
         ("text", """
 int aq_pci_probe_get_hw_by_id(u16 vendor, u16 device, u8 revision,
 			      const struct aq_hw_ops **ops,
@@ -290,17 +292,17 @@ HW_ATL_UTILS_FW2X_C = {
             aq_fw2x_update_stats aq_fw2x_renegotiate aq_fw2x_mbox_get
             aq_fw2x_rpc_get aq_fw2x_settings_get aq_fw2x_state_get
             aq_fw2x_state2_get aq_fw2x_set_downshift aq_fw2x_set_media_detect
-            aq_fw2x_set_wol aq_fw2x_set_power aq_fw2x_set_flow_control
-            aq_fw2x_get_flow_control
+            aq_fw2x_set_wol aq_fw2x_set_power aq_fw3x_enable_ptp
+            aq_fw2x_set_flow_control aq_fw2x_get_flow_control
         """),
         ("lines", "hw_atl/hw_atl_utils_fw2x.c", 785, 812),
     ],
     "rules": poll_rules(3, 1) + [
         ("re", r"^\t\.(get_phy_temp|set_eee_rate|get_eee_rate|"
-               r"send_fw_request|enable_ptp|"
+               r"send_fw_request|"
                r"led_control|set_phyloopback|"
                r"adjust_ptp|get_link_capabilities|send_macsec_req|"
-               r"read_module_eeprom)\s*= aq_fw\w+,\n", "", 11,
+               r"read_module_eeprom)\s*= aq_fw\w+,\n", "", 10,
          "These firmware operations come with later steps of the plan."),
     ],
 }
@@ -326,6 +328,7 @@ HW_ATL_B0_C = {
             hw_atl_b0_hw_start hw_atl_b0_hw_tx_ring_tail_update
             hw_atl_b0_hw_ring_tx_xmit hw_atl_b0_hw_ring_rx_init
             hw_atl_b0_hw_ring_tx_init hw_atl_b0_hw_ring_rx_fill
+            hw_atl_b0_hw_ring_hwts_rx_fill hw_atl_b0_hw_ring_hwts_rx_receive
             hw_atl_b0_hw_ring_tx_head_update hw_atl_b0_hw_ring_rx_receive
             hw_atl_b0_hw_irq_enable hw_atl_b0_hw_irq_disable
             hw_atl_b0_hw_irq_read
@@ -336,19 +339,28 @@ HW_ATL_B0_C = {
             hw_atl_b0_hw_interrupt_moderation_set hw_atl_b0_hw_stop
             hw_atl_b0_hw_ring_tx_stop hw_atl_b0_hw_ring_rx_stop
         """),
+        ("lines", "hw_atl/hw_atl_b0.c", 1229, 1230),
+        ("funcs", "hw_atl/hw_atl_b0.c", """
+            hw_atl_b0_get_ptp_ts hw_atl_b0_rx_extract_ts hw_atl_b0_extract_hwts
+            hw_atl_b0_hw_fl3l4_clear hw_atl_b0_hw_fl3l4_set
+            hw_atl_b0_hw_fl2_set hw_atl_b0_hw_fl2_clear
+        """),
         ("lines", "hw_atl/hw_atl_b0.c", 1780, 1839),
     ],
     "rules": poll_rules(2, 0) + [
-        ("re", r"^\t\.(hw_filter_\w+|hw_get_regs|"
-               r"hw_ring_hwts_\w+|hw_get_ptp_ts|hw_adj_\w+|hw_set_sys_clock|"
+        ("re", r"^\t\.(hw_filter_vlan_\w+|hw_get_regs|"
+               r"hw_adj_\w+|hw_set_sys_clock|"
                r"hw_ts_to_sys_clock|hw_gpio_pulse|hw_extts_gpio_enable|"
-               r"hw_get_sync_ts|rx_extract_ts|extract_hwts|hw_set_loopback|"
-               r"hw_get_mac_temp|hw_read_module_eeprom)\s*= hw_atl\w+,\n", "", 21,
-         "These chip operations come with later steps of the plan."),
+               r"hw_get_sync_ts|hw_set_loopback|"
+               r"hw_get_mac_temp|hw_read_module_eeprom)\s*= hw_atl\w+,\n", "", 13,
+         "These chip operations are not in the Port (docs/PLAN.md, step 5)."),
         ("re", r"\bIFF_(PROMISC|ALLMULTI|MULTICAST|BROADCAST|UNICAST_FLT)\b",
          r"AQ_IFF_\1", 7,
          "The Windows header ws2ipdef.h gives IFF_BROADCAST and IFF_MULTICAST "
          "other values, so the Port has its own names for the Linux flags."),
+        ("lit", "hw_atl_rpfl3l4_cmd_clear(self, location + i);",
+         "hw_atl_rpfl3l4_cmd_clear(self, (u8)(location + i));", 1,
+         "Narrowing to u8 made explicit; Upstream has the same narrowing."),
         ("lit", "u64 rxcsum =", "u32 rxcsum =", 1,
          "The value is 0 or 1 and goes to u32 parameters; no narrowing."),
         ("lit", "buff->next = aq_ring_next_dx(ring, ring->hw_head);",
@@ -395,8 +407,6 @@ A2_C_INCLUDES = C_INCLUDES + """
 #include "hw_atl2_internal.h"
 #include "hw_atl2_llh_internal.h"
 """
-
-PTP_LATER = "PTP comes with step 5 of the plan."
 
 HW_ATL2_H = {
     "out": "hw_atl2.h",
@@ -499,9 +509,10 @@ HW_ATL2_C = {
     "sources": "hw_atl2/hw_atl2.c",
     "parts": [
         ("text", A2_C_INCLUDES),
-        ("lines", "hw_atl2/hw_atl2.c", 21, 22),
+        ("lines", "hw_atl2/hw_atl2.c", 21, 31),
         ("lines", "hw_atl2/hw_atl2.c", 33, 98),
         ("funcs", "hw_atl2/hw_atl2.c", """
+            hw_atl2_filter_tag_get hw_atl2_filter_tag_put
             hw_atl2_sem_act_rslvr_get hw_atl2_hw_reset hw_atl2_tc_ptp_set
             hw_atl2_hw_queue_to_tc_map_set hw_atl2_hw_qos_set
             hw_atl2_hw_rss_set hw_atl2_hw_init_tx_tc_rate_limit
@@ -516,30 +527,38 @@ HW_ATL2_C = {
         ("funcs", "hw_atl2/hw_atl2.c", """
             hw_atl2_hw_packet_filter_set hw_atl2_hw_multicast_list_set
             hw_atl2_hw_interrupt_moderation_set hw_atl2_hw_stop
-            hw_atl2_utils_get_hw_stats
+            hw_atl2_utils_get_hw_stats hw_atl2_enable_ptp aq_get_ptp_ts
+            hw_atl2_hw_ring_tx_ptp_get_ts hw_atl2_hw_rx_extract_ts
+            hw_atl2_adj_clock_freq hw_atl2_hw_tx_ptp_ring_init
+            hw_atl2_hw_rx_ptp_ring_init hw_atl2_hw_get_clk_sel
+            hw_atl2_rxf_l3_is_equal hw_atl2_new_fl3l4_find_l3
+            hw_atl2_rxf_l3_get hw_atl2_rxf_l3_put hw_atl2_rxf_l4_is_equal
+            hw_atl2_new_fl3l4_find_l4 hw_atl2_rxf_l4_put hw_atl2_rxf_l4_get
+            hw_atl2_new_fl3l4_configure hw_atl2_hw_fl3l4_set
+            hw_atl2_hw_fl2_set hw_atl2_hw_fl2_clear
         """),
         ("lines", "hw_atl2/hw_atl2.c", 1605, 1664),
     ],
     "rules": poll_rules(1, 0) + [
-        ("re", r"^\t\.(hw_filter_\w+|hw_get_regs|"
-               r"hw_set_loopback|hw_get_ptp_ts|hw_adj_\w+|hw_gpio_pulse|"
-               r"enable_ptp|hw_ring_tx_ptp_get_ts|rx_extract_ts|"
-               r"hw_tx_ptp_ring_init|hw_rx_ptp_ring_init|hw_get_clk_sel)"
-               r"\s*= (hw_atl\w+|aq_get_ptp_ts),\n", "", 17,
-         "These chip operations come with later steps of the plan."),
+        ("re", r"^\t\.(hw_filter_vlan_\w+|hw_get_regs|"
+               r"hw_set_loopback|hw_adj_sys_clock|hw_gpio_pulse)"
+               r"\s*= hw_atl\w+,\n", "", 6,
+         "These chip operations are not in the Port (docs/PLAN.md, step 5)."),
         ("re", r"\bIFF_(PROMISC|ALLMULTI|MULTICAST|BROADCAST|UNICAST_FLT)\b",
          r"AQ_IFF_\1", 2,
          "The Windows header ws2ipdef.h gives IFF_BROADCAST and IFF_MULTICAST "
          "other values, so the Port has its own names for the Linux flags."),
-        ("re", r"^\ts8 clk_sel;\n", "", 1, PTP_LATER),
-        ("res", r"^\tclk_sel = READ_ONCE\(self->clk_select\);\n.*?1 : 0\);\n\n",
-         "", 1, PTP_LATER),
-        ("re", r"^\tif \(!res && aq_ptp_ring\(aq_ring->aq_nic, aq_ring\)\)\n"
-               r"\t\tres = hw_atl2_hw_[rt]x_ptp_ring_init\(self, aq_ring\);\n\n",
-         "", 2, PTP_LATER),
-        ("re", r"index = (priv->art_base_index \+ HW_ATL2_RPF_\w+_INDEX(?: \+ i)?);",
-         r"index = (u8)(\1);", 5,
+        ("re", r"index = (priv->art_base_index \+ HW_ATL2_RPF_\w+_INDEX"
+               r"(?: \+ i|\s+\+\s+(?:data->)?location)?);",
+         r"index = (u8)(\1);", 9,
          "Narrowing to u8 made explicit; Upstream has the same narrowing."),
+        ("re", r"(hw_atl2_rpf_l3_v6_(?:dest|src)_addr_set\(self,\n[\t ]+)idx,",
+         r"\1(u8)idx,", 2,
+         "Narrowing to u8 made explicit; Upstream has the same narrowing."),
+        ("re", r"(l[34]_idx = )(hw_atl2_new_fl3l4_find_l[34]\(self, &l[34]\);)",
+         r"\1(s8)\2", 2,
+         "Narrowing to s8 made explicit; Upstream has the same narrowing. The "
+         "value is a filter index or -ENOSPC."),
         ("lit", "HW_ATL2_RPF_TAG_PCP_MASK, action);",
          "(u32)HW_ATL2_RPF_TAG_PCP_MASK, action);", 1,
          "The mask is 7 << 29, a negative int. The Microsoft compiler reports "

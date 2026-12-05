@@ -167,6 +167,14 @@ HKR, Ndi\params\*DeviceSleepOnDisconnect, Default,   0, "0"
 HKR, Ndi\params\*DeviceSleepOnDisconnect, Optional,  0, "0"
 HKR, Ndi\params\*DeviceSleepOnDisconnect\enum, "0", 0, %Disabled%
 HKR, Ndi\params\*DeviceSleepOnDisconnect\enum, "1", 0, %Enabled%
+; Microsoft's default is 0. With 1, the driver keeps one interrupt
+; message for PTP, so the adapter can have fewer receive queues.
+HKR, Ndi\params\*PtpHardwareTimestamp, ParamDesc, 0, %PtpHardwareTimestamp%
+HKR, Ndi\params\*PtpHardwareTimestamp, Type,      0, "enum"
+HKR, Ndi\params\*PtpHardwareTimestamp, Default,   0, "0"
+HKR, Ndi\params\*PtpHardwareTimestamp, Optional,  0, "0"
+HKR, Ndi\params\*PtpHardwareTimestamp\enum, "0", 0, %Disabled%
+HKR, Ndi\params\*PtpHardwareTimestamp\enum, "1", 0, %Enabled%
 
 [Atlantic.Service]
 DisplayName    = %ServiceName%
@@ -209,6 +217,7 @@ NumRSSQueues            = "Maximum Number of RSS Queues"
 FlowControl             = "Flow Control"
 WakeOnMagicPacket       = "Wake on Magic Packet"
 DeviceSleepOnDisconnect = "Device Sleep on Disconnect"
+PtpHardwareTimestamp    = "PTP Hardware Timestamp"
 Disabled                = "Disabled"
 Enabled                 = "Enabled"
 TxEnabled               = "Tx Enabled"
