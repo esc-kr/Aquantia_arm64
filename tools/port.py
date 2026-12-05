@@ -15,6 +15,8 @@ not match the number of times that it states stops the tool.
 import os
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
@@ -238,6 +240,25 @@ def generate():
     return files
 
 
+def fetch_url(url):
+    # The server answers 429 when it gets too many requests: wait, and
+    # try again. A file is written only when all of it came.
+    wait = 5
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(url) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 500, 502, 503, 504) or attempt == 5:
+                raise
+        except urllib.error.URLError:
+            if attempt == 5:
+                raise
+        print("wait %d s, then try again: %s" % (wait, url))
+        time.sleep(wait)
+        wait *= 2
+
+
 def cmd_fetch():
     for path in spec.UPSTREAM_FILES.split():
         local = os.path.join(CACHE, path.replace("/", os.sep))
@@ -245,8 +266,9 @@ def cmd_fetch():
             continue
         os.makedirs(os.path.dirname(local), exist_ok=True)
         url = RAW % (spec.PIN, spec.BASE, path)
-        with urllib.request.urlopen(url) as r, open(local, "wb") as f:
-            f.write(r.read())
+        data = fetch_url(url)
+        with open(local, "wb") as f:
+            f.write(data)
         print("fetched", path)
 
 

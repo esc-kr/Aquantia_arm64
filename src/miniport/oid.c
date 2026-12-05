@@ -8,10 +8,9 @@
 #include "miniport.h"
 
 /*
- * The OIDs that this file answers. OID_GEN_LINK_PARAMETERS is not in
- * the list: step 1 of the plan has no forced link speed. NDIS answers
- * the queries for the offloads and for RSS from the attributes of the
- * adapter. OID_GEN_RECEIVE_SCALE_PARAMETERS must be the last entry:
+ * The OIDs that this file answers. NDIS answers the queries for the
+ * offloads and for RSS from the attributes of the adapter.
+ * OID_GEN_RECEIVE_SCALE_PARAMETERS must be the last entry:
  * AqSetGeneralAttributes takes it out when the adapter has no RSS.
  */
 NDIS_OID AqSupportedOids[] = {
