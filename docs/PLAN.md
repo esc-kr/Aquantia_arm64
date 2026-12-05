@@ -137,6 +137,14 @@ Exit: **Build-proven**.
 
 **Miniport layer**: the memory for the private data of the Atlantic 2 **Hardware layer** (`aq_hw_caps_s.priv_data_len`), and the total byte counters as **Upstream** makes them (`aq_nic.c:1092`). All other entry points are those of step 1.
 
+Three calls of **Upstream** that step 1 did not have are in this step, for both generations. A review of step 2 found them:
+
+| Call | **Upstream** | Why |
+|---|---|---|
+| `hw_tc_rate_limit_set` at each link-up | `aq_nic.c:214`; `hw_atl_b0.c:332`, `hw_atl2.c:325` | No other function writes the weight and the credit of the traffic class in the send scheduler of the chip |
+| `set_downshift` with 0 after the chip reset | `aq_nic.c:434`; `hw_atl_utils_fw2x.c:612`, `hw_atl2_utils_fw.c:687` | **Upstream** sets its default (no downshift) at each start |
+| `set_media_detect` with "off" after the chip reset | `aq_nic.c:435`; `hw_atl_utils_fw2x.c:633` | The same, for media detect |
+
 Exit: **Build-proven** with both generations.
 
 ### Not in step 2

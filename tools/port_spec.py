@@ -290,16 +290,16 @@ HW_ATL_UTILS_FW2X_C = {
             aq_fw2x_update_link_status aq_fw2x_get_mac_permanent
             aq_fw2x_update_stats aq_fw2x_renegotiate aq_fw2x_mbox_get
             aq_fw2x_rpc_get aq_fw2x_settings_get aq_fw2x_state_get
-            aq_fw2x_state2_get
+            aq_fw2x_state2_get aq_fw2x_set_downshift aq_fw2x_set_media_detect
         """),
         ("lines", "hw_atl/hw_atl_utils_fw2x.c", 785, 812),
     ],
     "rules": poll_rules(3, 0) + [
         ("re", r"^\t\.(get_phy_temp|set_power|set_eee_rate|get_eee_rate|"
                r"set_flow_control|get_flow_control|send_fw_request|enable_ptp|"
-               r"led_control|set_phyloopback|set_downshift|set_media_detect|"
+               r"led_control|set_phyloopback|"
                r"adjust_ptp|get_link_capabilities|send_macsec_req|"
-               r"read_module_eeprom)\s*= aq_fw\w+,\n", "", 16,
+               r"read_module_eeprom)\s*= aq_fw\w+,\n", "", 14,
          "These firmware operations come with later steps of the plan."),
     ],
 }
@@ -317,7 +317,8 @@ HW_ATL_B0_C = {
             hw_atl_b0_hw_reset hw_atl_b0_set_fc hw_atl_b0_tc_ptp_set
             hw_atl_b0_hw_qos_set
             hw_atl_b0_hw_rss_hash_set hw_atl_b0_hw_rss_set
-            hw_atl_b0_hw_offload_set hw_atl_b0_hw_init_tx_path
+            hw_atl_b0_hw_offload_set hw_atl_b0_hw_init_tx_tc_rate_limit
+            hw_atl_b0_hw_init_tx_path
             hw_atl_b0_hw_init_rx_rss_ctrl1 hw_atl_b0_hw_init_rx_path
             hw_atl_b0_hw_mac_addr_set hw_atl_b0_hw_init
             hw_atl_b0_hw_ring_tx_start hw_atl_b0_hw_ring_rx_start
@@ -337,11 +338,11 @@ HW_ATL_B0_C = {
         ("lines", "hw_atl/hw_atl_b0.c", 1780, 1839),
     ],
     "rules": poll_rules(2, 0) + [
-        ("re", r"^\t\.(hw_filter_\w+|hw_tc_rate_limit_set|hw_get_regs|"
+        ("re", r"^\t\.(hw_filter_\w+|hw_get_regs|"
                r"hw_ring_hwts_\w+|hw_get_ptp_ts|hw_adj_\w+|hw_set_sys_clock|"
                r"hw_ts_to_sys_clock|hw_gpio_pulse|hw_extts_gpio_enable|"
                r"hw_get_sync_ts|rx_extract_ts|extract_hwts|hw_set_loopback|"
-               r"hw_get_mac_temp|hw_read_module_eeprom)\s*= hw_atl\w+,\n", "", 22,
+               r"hw_get_mac_temp|hw_read_module_eeprom)\s*= hw_atl\w+,\n", "", 21,
          "These chip operations come with later steps of the plan."),
         ("re", r"\bIFF_(PROMISC|ALLMULTI|MULTICAST|BROADCAST|UNICAST_FLT)\b",
          r"AQ_IFF_\1", 7,
@@ -461,6 +462,7 @@ HW_ATL2_UTILS_FW_C = {
             aq_a2_fw_get_mac_permanent aq_a2_fill_a0_stats
             aq_a2_fill_b0_stats aq_a2_fw_update_stats aq_a2_fw_renegotiate
             hw_atl2_utils_get_fw_version hw_atl2_utils_get_filter_caps
+            aq_a2_fw_set_downshift
         """),
         ("lines", "hw_atl2/hw_atl2_utils_fw.c", 699, 718),
     ],
@@ -479,9 +481,13 @@ HW_ATL2_UTILS_FW_C = {
          "The Microsoft compiler has no statement that gives a value. The two "
          "build checks are now parts of the two numbers; see aq_compat.h."),
         ("re", r"^\t\.(set_power|get_mac_temp|get_phy_temp|set_eee_rate|"
-               r"get_eee_rate|set_flow_control|get_flow_control|set_phyloopback|"
-               r"set_downshift)\s*= aq_a2_fw_\w+,\n", "", 9,
+               r"get_eee_rate|set_flow_control|get_flow_control|"
+               r"set_phyloopback)\s*= aq_a2_fw_\w+,\n", "", 8,
          "These firmware operations come with later steps of the plan."),
+        ("lit", "link_options.downshift_retry = counter;",
+         "link_options.downshift_retry = (u8)counter;", 1,
+         "Narrowing to the 4-bit field made explicit; Upstream has the same "
+         "narrowing."),
     ],
 }
 
@@ -495,7 +501,8 @@ HW_ATL2_C = {
         ("funcs", "hw_atl2/hw_atl2.c", """
             hw_atl2_sem_act_rslvr_get hw_atl2_hw_reset hw_atl2_tc_ptp_set
             hw_atl2_hw_queue_to_tc_map_set hw_atl2_hw_qos_set
-            hw_atl2_hw_rss_set hw_atl2_hw_init_tx_path
+            hw_atl2_hw_rss_set hw_atl2_hw_init_tx_tc_rate_limit
+            hw_atl2_hw_init_tx_path
             hw_atl2_hw_init_new_rx_filters
             hw_atl2_hw_new_rx_filter_vlan_promisc
             hw_atl2_hw_new_rx_filter_promisc hw_atl2_act_rslvr_table_set
@@ -511,11 +518,11 @@ HW_ATL2_C = {
         ("lines", "hw_atl2/hw_atl2.c", 1605, 1664),
     ],
     "rules": poll_rules(1, 0) + [
-        ("re", r"^\t\.(hw_filter_\w+|hw_tc_rate_limit_set|hw_get_regs|"
+        ("re", r"^\t\.(hw_filter_\w+|hw_get_regs|"
                r"hw_set_loopback|hw_get_ptp_ts|hw_adj_\w+|hw_gpio_pulse|"
                r"enable_ptp|hw_ring_tx_ptp_get_ts|rx_extract_ts|"
                r"hw_tx_ptp_ring_init|hw_rx_ptp_ring_init|hw_get_clk_sel)"
-               r"\s*= (hw_atl\w+|aq_get_ptp_ts),\n", "", 18,
+               r"\s*= (hw_atl\w+|aq_get_ptp_ts),\n", "", 17,
          "These chip operations come with later steps of the plan."),
         ("re", r"\bIFF_(PROMISC|ALLMULTI|MULTICAST|BROADCAST|UNICAST_FLT)\b",
          r"AQ_IFF_\1", 2,

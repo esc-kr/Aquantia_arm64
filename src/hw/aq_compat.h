@@ -81,6 +81,16 @@ typedef _Bool bool;
 #define le16_to_cpu(x) (x)
 #define __swab32(x) RtlUlongByteSwap(x)
 
+/* The number of bits that are set in a byte. */
+static __inline unsigned int hweight8(u8 value)
+{
+	unsigned int count = 0U;
+
+	for (; value; value >>= 1)
+		count += value & 1U;
+	return count;
+}
+
 static __inline void ether_addr_copy(u8 *dst, const u8 *src)
 {
 	RtlCopyMemory(dst, src, ETH_ALEN);

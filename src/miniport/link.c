@@ -71,6 +71,14 @@ static BOOLEAN AqUpdateLink(PAQ_ADAPTER Adapter)
 	if (Adapter->HwOps->hw_set_fc)
 		Adapter->HwOps->hw_set_fc(hw, AQ_NIC_FC_OFF, 0U);
 
+	/*
+	 * The link came up: set the send scheduler of the chip, as
+	 * aq_nic.c:214 does. No other function writes the weight and the
+	 * credit of the traffic class.
+	 */
+	if (mbps && !Adapter->LinkMbps && Adapter->HwOps->hw_tc_rate_limit_set)
+		Adapter->HwOps->hw_tc_rate_limit_set(hw);
+
 	NdisAcquireSpinLock(&Adapter->TxLock);
 	Adapter->LinkMbps = mbps;
 	Adapter->LinkFullDuplex = (BOOLEAN)hw->aq_link_status.full_duplex;

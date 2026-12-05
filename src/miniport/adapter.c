@@ -488,6 +488,17 @@ NDIS_STATUS AqNicUp(PAQ_ADAPTER Adapter)
 	if (err < 0)
 		goto err_exit;
 
+	/*
+	 * "Restore default settings" of aq_nic_init: no downshift and no
+	 * media detect. As Upstream, the results are not used.
+	 */
+	if (Adapter->FwOps->set_downshift)
+		(void)Adapter->FwOps->set_downshift(
+			hw, (u32)Adapter->Cfg.downshift_counter);
+	if (Adapter->FwOps->set_media_detect)
+		(void)Adapter->FwOps->set_media_detect(
+			hw, Adapter->Cfg.is_media_detect);
+
 	err = ops->hw_init(hw, Adapter->CurrentAddress);
 	if (err < 0)
 		goto err_exit;

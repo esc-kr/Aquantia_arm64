@@ -582,6 +582,19 @@ int hw_atl2_utils_get_filter_caps(struct aq_hw_s *self)
 	return 0;
 }
 
+/* Upstream: hw_atl2/hw_atl2_utils_fw.c:687 */
+static int aq_a2_fw_set_downshift(struct aq_hw_s *self, u32 counter)
+{
+	struct link_options_s link_options;
+
+	hw_atl2_shared_buffer_get(self, link_options, link_options);
+	link_options.downshift = !!counter;
+	link_options.downshift_retry = (u8)counter;
+	hw_atl2_shared_buffer_write(self, link_options, link_options);
+
+	return hw_atl2_shared_buffer_finish_ack(self);
+}
+
 /* Upstream: hw_atl2/hw_atl2_utils_fw.c:699-718 */
 const struct aq_fw_ops aq_a2_fw_ops = {
 	.init               = aq_a2_fw_init,
@@ -593,4 +606,5 @@ const struct aq_fw_ops aq_a2_fw_ops = {
 	.set_state          = aq_a2_fw_set_state,
 	.update_link_status = aq_a2_fw_update_link_status,
 	.update_stats       = aq_a2_fw_update_stats,
+	.set_downshift      = aq_a2_fw_set_downshift,
 };
