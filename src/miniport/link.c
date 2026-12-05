@@ -164,7 +164,8 @@ static u32 AqRateOfSpeed(ULONG64 BitsPerSecond, BOOLEAN FullDuplex)
  * auto-negotiation of the pause frames, the directions are those of
  * the *FlowControl keyword.
  *
- * Nothing changes if one part of the request is not possible.
+ * The driver makes all checks before the first change. If the firmware
+ * then does not take the flow control, the new speed stays.
  */
 NDIS_STATUS AqOidLinkParameters(PAQ_ADAPTER Adapter, PVOID Buffer,
 				ULONG Length, PULONG Needed)
@@ -176,6 +177,8 @@ NDIS_STATUS AqOidLinkParameters(PAQ_ADAPTER Adapter, PVOID Buffer,
 	const NDIS_LINK_PARAMETERS *parameters = Buffer;
 	struct aq_nic_cfg_s *cfg = &Adapter->Cfg;
 	NDIS_STATUS status = NDIS_STATUS_SUCCESS;
+	BOOLEAN changed = FALSE;
+	BOOLEAN pauseAuto;
 	enum aq_fc_mode fc;
 	BOOLEAN autoneg;
 	u32 rate;
@@ -203,8 +206,9 @@ NDIS_STATUS AqOidLinkParameters(PAQ_ADAPTER Adapter, PVOID Buffer,
 		return NDIS_STATUS_NOT_SUPPORTED;
 	}
 
-	if (parameters->AutoNegotiationFlags &
-	    NDIS_LINK_STATE_PAUSE_FUNCTIONS_AUTO_NEGOTIATED) {
+	pauseAuto = (BOOLEAN)((parameters->AutoNegotiationFlags &
+			       NDIS_LINK_STATE_PAUSE_FUNCTIONS_AUTO_NEGOTIATED) != 0);
+	if (pauseAuto) {
 		fc = (enum aq_fc_mode)Adapter->FlowControlKeyword;
 	} else {
 		switch (parameters->PauseFunctions) {
@@ -227,10 +231,20 @@ NDIS_STATUS AqOidLinkParameters(PAQ_ADAPTER Adapter, PVOID Buffer,
 
 	AqHwLock(Adapter);
 
-	/* "if (!aq_nic->aq_fw_ops->set_flow_control) return -EOPNOTSUPP" */
-	if (fc != cfg->fc.req && !Adapter->FwOps->set_flow_control) {
-		AqHwUnlock(Adapter);
-		return NDIS_STATUS_NOT_SUPPORTED;
+	/*
+	 * The firmware 1.x interface has no flow control functions, and the
+	 * driver reports "pause frames not supported" for it. A request for
+	 * no pause frames, or for their auto-negotiation, then changes only
+	 * the speed. A request for pause frames is not possible:
+	 * "if (!aq_nic->aq_fw_ops->set_flow_control) return -EOPNOTSUPP"
+	 * (aq_ethtool.c:798).
+	 */
+	if (!Adapter->FwOps->set_flow_control) {
+		if (!pauseAuto && fc != AQ_NIC_FC_OFF) {
+			AqHwUnlock(Adapter);
+			return NDIS_STATUS_NOT_SUPPORTED;
+		}
+		fc = cfg->fc.req;
 	}
 
 	if (rate != cfg->link_speed_msk || autoneg != (BOOLEAN)cfg->is_autoneg) {
@@ -241,6 +255,7 @@ NDIS_STATUS AqOidLinkParameters(PAQ_ADAPTER Adapter, PVOID Buffer,
 			/* hw_init gives the speeds to the firmware at a start. */
 			cfg->link_speed_msk = rate;
 			cfg->is_autoneg = autoneg ? true : false;
+			changed = TRUE;
 		}
 	}
 
@@ -253,10 +268,21 @@ NDIS_STATUS AqOidLinkParameters(PAQ_ADAPTER Adapter, PVOID Buffer,
 		    Adapter->FwOps->set_flow_control(&Adapter->Hw) < 0) {
 			cfg->fc.req = old;
 			status = NDIS_STATUS_HARD_ERRORS;
+		} else {
+			changed = TRUE;
 		}
 	}
 
 	AqHwUnlock(Adapter);
+
+	/*
+	 * Microsoft, OID_GEN_LINK_PARAMETERS: tell the new link state. The
+	 * link state has the auto-negotiation flags. The service work
+	 * reports a new speed when the firmware has it.
+	 */
+	if (changed)
+		AqIndicateLinkState(Adapter);
+
 	return status;
 }
 
@@ -269,6 +295,15 @@ VOID AqServiceWork(PVOID WorkItemContext, NDIS_HANDLE NdisIoWorkItemHandle)
 
 	KeWaitForSingleObject(&adapter->HwMutex, Executive, KernelMode, FALSE,
 			      NULL);
+	/*
+	 * AqSetPower: the start at the return to D0 failed. Start the chip
+	 * one more time. AqNicUp begins with a reset of the chip.
+	 */
+	if (adapter->StartFailed && adapter->PowerState == NdisDeviceStateD0 &&
+	    !AqIsRemoved(adapter)) {
+		adapter->StartFailed = FALSE;
+		(void)AqNicUp(adapter);
+	}
 	if (adapter->HwUp && !AqIsRemoved(adapter)) {
 		changed = AqUpdateLink(adapter);
 		if (adapter->FwOps->update_stats)
@@ -283,6 +318,16 @@ VOID AqServiceWork(PVOID WorkItemContext, NDIS_HANDLE NdisIoWorkItemHandle)
 	AqPtpTxWatch(adapter);
 
 	AqWorkDone(&adapter->ServiceWork);
+}
+
+/* The first link check comes after 100 ms, then one in each period. */
+VOID AqServiceTimerStart(PAQ_ADAPTER Adapter)
+{
+	LARGE_INTEGER due;
+
+	due.QuadPart = -1000000LL;
+	NdisSetTimerObject(Adapter->ServiceTimer, due, AQ_SERVICE_PERIOD_MS,
+			   Adapter);
 }
 
 VOID AqServiceTimer(PVOID SystemSpecific1, PVOID FunctionContext,

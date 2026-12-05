@@ -323,6 +323,7 @@ typedef struct _AQ_ADAPTER {
 	BOOLEAN Removed;	/* the adapter was pulled out */
 	LONG Busy;		/* what a pause waits for: see AqBusyRelease */
 	NDIS_DEVICE_POWER_STATE PowerState;
+	BOOLEAN StartFailed;	/* the start at the return to D0 failed */
 	ULONG LinkMbps;		/* 0: no link; written with TxLock */
 	BOOLEAN LinkFullDuplex;
 	ULONG LinkPause;	/* AQ_NIC_FC_*, the result of the link */
@@ -425,6 +426,24 @@ static __inline VOID AqListAppend(AQ_NBL_LIST *List, PNET_BUFFER_LIST Nbl)
 	List->Count++;
 }
 
+/*
+ * Two things can keep a send list with the driver: the list is in the
+ * send queue, and the list waits for the send timestamp of its first
+ * frame (ptp.c). The list goes back to Windows when the two are gone.
+ * TxLock guards the value.
+ */
+#define AQ_TX_HOLD(Nbl) \
+	(*(ULONG_PTR *)&NET_BUFFER_LIST_MINIPORT_RESERVED(Nbl)[1])
+#define AQ_TX_HOLD_QUEUE ((ULONG_PTR)1)
+#define AQ_TX_HOLD_STAMP ((ULONG_PTR)2)
+
+/* Take one of the two away. TRUE: the list can go back to Windows. */
+static __inline BOOLEAN AqTxRelease(PNET_BUFFER_LIST Nbl, ULONG_PTR Hold)
+{
+	AQ_TX_HOLD(Nbl) &= ~Hold;
+	return (BOOLEAN)(AQ_TX_HOLD(Nbl) == 0);
+}
+
 /* adapter.c */
 MINIPORT_INITIALIZE AqInitializeEx;
 MINIPORT_HALT AqHaltEx;
@@ -516,6 +535,7 @@ NDIS_STATUS AqSetPower(PAQ_ADAPTER Adapter, NDIS_DEVICE_POWER_STATE State);
 /* link.c */
 NDIS_IO_WORKITEM_FUNCTION AqServiceWork;
 NDIS_TIMER_FUNCTION AqServiceTimer;
+VOID AqServiceTimerStart(PAQ_ADAPTER Adapter);
 VOID AqIndicateLinkState(PAQ_ADAPTER Adapter);
 NDIS_SUPPORTED_PAUSE_FUNCTIONS AqPauseFunctions(ULONG FlowControl);
 NDIS_STATUS AqOidLinkParameters(PAQ_ADAPTER Adapter, PVOID Buffer,

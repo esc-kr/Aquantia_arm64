@@ -12,7 +12,7 @@
  * on LAN" and "Low Power on Media Disconnect"). NDIS arms the bus: it
  * sends IRP_MN_WAIT_WAKE to the bus driver.
  *
- * Upstream has two wake modes (aq_hw.h, AQ_NIC_WOL_MODES):
+ * Upstream has two wake modes (aq_nic.h:93, AQ_NIC_WOL_MODES):
  *   WAKE_MAGIC  a magic packet. Windows: NDIS_PM_WOL_MAGIC_PACKET_ENABLED.
  *   WAKE_PHY    the link comes up. Windows: wake on media connect,
  *               NDIS_PM_WAKE_ON_LINK_CHANGE_ENABLED.
@@ -107,15 +107,20 @@ NDIS_STATUS AqOidPmParameters(PAQ_ADAPTER Adapter, PVOID Buffer, ULONG Length,
  *
  * To a low power state, as aq_suspend_common: stop the data path, keep
  * the link when a wake mode is set (aq_nic_deinit with link_down =
- * !wol), then give the wake modes to the firmware.
+ * !wol), then give the wake modes to the firmware. The service timer
+ * stops: "Cancel all NDIS timers" (Microsoft, OID_PNP_SET_POWER), and
+ * aq_nic.c:1434 in aq_nic_stop.
  *
  * To D0, as atl_resume_common: aq_nic_init and aq_nic_start, which
  * start with a reset of the chip.
+ *
+ * The result is always success: Microsoft's page has no status for a
+ * request that failed.
  */
 NDIS_STATUS AqSetPower(PAQ_ADAPTER Adapter, NDIS_DEVICE_POWER_STATE State)
 {
-	NDIS_STATUS status = NDIS_STATUS_SUCCESS;
 	BOOLEAN started = FALSE;
+	BOOLEAN stopped = FALSE;
 	BOOLEAN wasUp;
 	int err;
 
@@ -124,12 +129,25 @@ NDIS_STATUS AqSetPower(PAQ_ADAPTER Adapter, NDIS_DEVICE_POWER_STATE State)
 		if (Adapter->PowerState != NdisDeviceStateD0) {
 			Adapter->PowerState = NdisDeviceStateD0;
 			if (!AqIsRemoved(Adapter)) {
-				status = AqNicUp(Adapter);
 				started = TRUE;
+				if (AqNicUp(Adapter) != NDIS_STATUS_SUCCESS) {
+					/*
+					 * aq_pci_func.c:428: aq_nic_deinit with
+					 * link_down after a failed start. Then
+					 * the service work starts the chip one
+					 * more time (AqServiceWork).
+					 */
+					if (!AqIsRemoved(Adapter) &&
+					    Adapter->FwOps->deinit)
+						Adapter->FwOps->deinit(&Adapter->Hw);
+					Adapter->StartFailed = TRUE;
+				}
 			}
 		}
 	} else {
 		if (Adapter->PowerState == NdisDeviceStateD0) {
+			stopped = TRUE;
+			Adapter->StartFailed = FALSE;
 			wasUp = Adapter->HwUp;
 			AqNicDown(Adapter, NDIS_STATUS_LOW_POWER_STATE,
 				  (BOOLEAN)!Adapter->Cfg.wol);
@@ -153,9 +171,19 @@ NDIS_STATUS AqSetPower(PAQ_ADAPTER Adapter, NDIS_DEVICE_POWER_STATE State)
 	}
 	AqHwUnlock(Adapter);
 
-	/* The service work reports the link when it is up again. */
-	if (started)
-		AqIndicateLinkState(Adapter);
+	/*
+	 * The cancel waits for a timer function that is in progress. A
+	 * service work that is in the queue finds HwUp FALSE, and it does
+	 * not touch the chip.
+	 */
+	if (stopped)
+		(void)NdisCancelTimerObject(Adapter->ServiceTimer);
 
-	return status;
+	/* The service work reports the link when it is up again. */
+	if (started) {
+		AqServiceTimerStart(Adapter);
+		AqIndicateLinkState(Adapter);
+	}
+
+	return NDIS_STATUS_SUCCESS;
 }

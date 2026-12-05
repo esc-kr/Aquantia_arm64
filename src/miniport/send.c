@@ -460,7 +460,6 @@ static VOID AqTxDrain(PAQ_ADAPTER Adapter, AQ_NBL_LIST *Done)
 
 	while ((nbl = Adapter->TxQueueHead) != NULL) {
 		PNET_BUFFER nb = AQ_TX_NEXT_NB(nbl);
-		BOOLEAN waits = FALSE;
 		AQ_TX_INFO info;
 
 		AqTxGetInfo(Adapter, nbl, &info);
@@ -474,22 +473,18 @@ static VOID AqTxDrain(PAQ_ADAPTER Adapter, AQ_NBL_LIST *Done)
 			    !info.Lso && AqPtpIsPtpFrame(nb)) {
 				/*
 				 * A PTP frame goes to the PTP send ring
-				 * (ptp.c). A list with one frame goes back to
-				 * Windows with the send timestamp of that
-				 * frame. Until then it has the timestamp 0,
-				 * which is "no timestamp".
+				 * (ptp.c). The list waits for the send
+				 * timestamp of its first frame: "the hardware
+				 * timestamp corresponding to the first
+				 * NET_BUFFER in the NBL should be attached to
+				 * the NBL" (Microsoft, "Attaching timestamps
+				 * to packets").
 				 */
 				BOOLEAN first = (BOOLEAN)(
 					nb == NET_BUFFER_LIST_FIRST_NB(nbl));
-				BOOLEAN alone = (BOOLEAN)(
-					first && !NET_BUFFER_NEXT_NB(nb));
 
-				if (first)
-					AqPtpStamp(nbl, 0);
-				status = AqPtpTxSend(Adapter, alone ? nbl : NULL,
+				status = AqPtpTxSend(Adapter, first ? nbl : NULL,
 						     nb, &info, Done);
-				waits = (BOOLEAN)(alone &&
-						  status == NDIS_STATUS_SUCCESS);
 			} else if (status == NDIS_STATUS_SUCCESS) {
 				ULONG need = AqTxNeed(length, &info);
 
@@ -514,11 +509,11 @@ static VOID AqTxDrain(PAQ_ADAPTER Adapter, AQ_NBL_LIST *Done)
 		if (!Adapter->TxQueueHead)
 			Adapter->TxQueueTail = NULL;
 
-		/* A list that waits for its timestamp is with ptp.c. */
-		if (waits)
-			NET_BUFFER_LIST_NEXT_NBL(nbl) = NULL;
-		else
+		/* A list that waits for its timestamp stays with ptp.c. */
+		if (AqTxRelease(nbl, AQ_TX_HOLD_QUEUE))
 			AqListAppend(Done, nbl);
+		else
+			NET_BUFFER_LIST_NEXT_NBL(nbl) = NULL;
 	}
 }
 
@@ -556,6 +551,16 @@ VOID AqSendNetBufferLists(NDIS_HANDLE MiniportAdapterContext,
 		     nbl = NET_BUFFER_LIST_NEXT_NBL(nbl)) {
 			NET_BUFFER_LIST_STATUS(nbl) = NDIS_STATUS_SUCCESS;
 			AQ_TX_NEXT_NB(nbl) = NET_BUFFER_LIST_FIRST_NB(nbl);
+			AQ_TX_HOLD(nbl) = AQ_TX_HOLD_QUEUE;
+			/*
+			 * 0 is "no timestamp": "the miniport should set
+			 * the timestamp it attaches to the NBL to zero"
+			 * (Microsoft, "Attaching timestamps to packets").
+			 * ptp.c writes the timestamp when the chip gives
+			 * one.
+			 */
+			if (adapter->Ptp.On)
+				AqPtpStamp(nbl, 0);
 			last = nbl;
 			count++;
 		}
@@ -608,7 +613,11 @@ VOID AqCancelSend(NDIS_HANDLE MiniportAdapterContext, PVOID CancelId)
 
 		if (NDIS_GET_NET_BUFFER_LIST_CANCEL_ID(nbl) == CancelId) {
 			NET_BUFFER_LIST_STATUS(nbl) = NDIS_STATUS_SEND_ABORTED;
-			AqListAppend(&done, nbl);
+			/* A list that waits for its timestamp stays with ptp.c. */
+			if (AqTxRelease(nbl, AQ_TX_HOLD_QUEUE))
+				AqListAppend(&done, nbl);
+			else
+				NET_BUFFER_LIST_NEXT_NBL(nbl) = NULL;
 		} else {
 			AqListAppend(&keep, nbl);
 		}
@@ -627,17 +636,22 @@ VOID AqTxAbort(PAQ_ADAPTER Adapter, NDIS_STATUS Status)
 	BOOLEAN dispatch = AqAtDispatch();
 	AQ_NBL_LIST done = { 0 };
 	PNET_BUFFER_LIST nbl;
+	PNET_BUFFER_LIST next;
 
 	AqLock(&Adapter->TxLock, dispatch);
 
-	done.Head = Adapter->TxQueueHead;
-	done.Tail = Adapter->TxQueueTail;
+	for (nbl = Adapter->TxQueueHead; nbl; nbl = next) {
+		next = NET_BUFFER_LIST_NEXT_NBL(nbl);
+
+		NET_BUFFER_LIST_STATUS(nbl) = Status;
+		/* A list that waits for its timestamp stays with ptp.c. */
+		if (AqTxRelease(nbl, AQ_TX_HOLD_QUEUE))
+			AqListAppend(&done, nbl);
+		else
+			NET_BUFFER_LIST_NEXT_NBL(nbl) = NULL;
+	}
 	Adapter->TxQueueHead = NULL;
 	Adapter->TxQueueTail = NULL;
-	for (nbl = done.Head; nbl; nbl = NET_BUFFER_LIST_NEXT_NBL(nbl)) {
-		NET_BUFFER_LIST_STATUS(nbl) = Status;
-		done.Count++;
-	}
 
 	AqUnlock(&Adapter->TxLock, dispatch);
 
