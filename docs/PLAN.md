@@ -115,7 +115,7 @@ Exit: **Build-proven**.
 
 | Item | State | When |
 |---|---|---|
-| `aq_phy.c` | Not in the **Port**. For a chip with a twisted-pair port, **Upstream** calls `aq_phy_init` (`aq_nic.c:446`) | Before the first test of such a chip. AQC100 has the media type fibre |
+| `aq_phy.c` | Not in the **Port**. For a chip with a twisted-pair port, **Upstream** calls `aq_phy_init` (`aq_nic.c:446`). For AQC111 and AQC112, which have the quirk `AQ_NIC_QUIRK_BAD_PTP` (`src/hw/hw_atl_b0.c`), it then calls `aq_phy_disable_ptp` (`aq_nic.c:455`); its comment says that PTP is "known to cause datapath problems" on those chips | Before the first test of such a chip. AQC100 has the media type fibre |
 | `hw_atl_a0.c` (revision A0 chips) | Not in the **Port**. `tools/port_spec.py` removes their entries from the device table | No step |
 | `OID_GEN_LINK_PARAMETERS` | Not in the OID list, although Microsoft's list of mandatory OIDs has it. The driver offers all link speeds of the chip | Step 4 |
 | Flow control | Off (`AqCfgStart` in `src/miniport/adapter.c`) | Step 4 |
@@ -165,6 +165,8 @@ The procedure, with the commands, is [HARDWARE-TEST.md](HARDWARE-TEST.md): prepa
 |---|---|
 | A run of the driver on an adapter | The **Port** is **Build-proven** only. No code of it was run, on ARM64 or on x64 |
 | The interrupt type that Windows gives the adapter | The chip gets a different mode for line, MSI and MSI-X (`hw_atl_b0.c`, `aq_hw_atl_igcr_table_`). The driver reads the type from the PCI capabilities (`AqIrqType` in `src/miniport/adapter.c`); no test proved that function |
+| The order of the RX descriptor reads on ARM64 | `hw_atl_b0_hw_ring_rx_receive` reads the status of a descriptor and then its type and its length, with no memory barrier between the reads. **Upstream** has the same text. No test proved that the later reads always give the new values on ARM64. A length that is not from 14 to 1518 bytes makes the driver drop the frame and count it in `RxErrors` (`AqRxAccept` in `src/miniport/receive.c`) |
+| A call of `NdisMPauseComplete` before `MiniportPause` returns | A different processor can complete the pause between the last count of `AqPause` and its `return NDIS_STATUS_PENDING` (`src/miniport/adapter.c`). Microsoft's page for `NdisMPauseComplete` does not say if this is permitted |
 | The firmware version of a real adapter | It selects the firmware 1.x or the 2.x interface; the first test runs only one of them |
 | If the port of the ARM64 test machine carries PCIe | The adapter is a PCIe device behind Thunderbolt or USB4 |
 | A text search of Microsoft's network driver docs for MACsec | Only the page names were searched (0 of 2,469 have "macsec") |

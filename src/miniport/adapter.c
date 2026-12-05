@@ -62,9 +62,22 @@ static VOID AqWorkFree(AQ_WORK *Work)
 }
 
 /*
- * The driver gives Count NET_BUFFER_LISTs back to Windows. The caller
- * must not touch the adapter after this call: when the last one is back,
- * a pause that waits can complete, and a halt can follow.
+ * Busy counts what a pause must wait for:
+ *   1 while the adapter is not paused (AqRestart adds it, AqPause takes
+ *     it away),
+ *   1 for each NET_BUFFER_LIST that Windows gave the driver to send and
+ *     that the driver did not give back,
+ *   1 for each NET_BUFFER_LIST that the driver indicated and that
+ *     Windows did not return,
+ *   1 for each call of NdisMIndicateReceiveNetBufferLists that did not
+ *     return.
+ * Busy becomes larger only under TxLock or RxLock while Paused is not
+ * set. So after AqPause it becomes 0 exactly one time, and the code that
+ * makes it 0 completes the pause.
+ *
+ * This function takes Count away. The caller must not touch the adapter
+ * after the call: a halt can follow the pause. The interrupt DPC and the
+ * work items are not in this rule, because AqAdapterFree waits for them.
  */
 VOID AqBusyRelease(PAQ_ADAPTER Adapter, ULONG Count)
 {
@@ -73,8 +86,7 @@ VOID AqBusyRelease(PAQ_ADAPTER Adapter, ULONG Count)
 	if (!Count)
 		return;
 
-	if (InterlockedExchangeAdd(&Adapter->Busy, -(LONG)Count) == (LONG)Count &&
-	    InterlockedExchange(&Adapter->PauseWait, 0) == 1)
+	if (InterlockedExchangeAdd(&Adapter->Busy, -(LONG)Count) == (LONG)Count)
 		NdisMPauseComplete(handle);
 }
 
@@ -904,13 +916,12 @@ NDIS_STATUS AqPause(NDIS_HANDLE MiniportAdapterContext,
 	AqTxAbort(adapter, NDIS_STATUS_PAUSED);
 
 	/*
-	 * Exactly one side takes PauseWait back: this function, which then
-	 * completes the pause with its return value, or AqBusyRelease,
-	 * which then calls NdisMPauseComplete.
+	 * Take away the 1 of an adapter that is not paused. If Busy is
+	 * then 0, the pause is complete with the return value. If not,
+	 * AqBusyRelease calls NdisMPauseComplete when Busy becomes 0. Do
+	 * not touch the adapter after this line.
 	 */
-	InterlockedExchange(&adapter->PauseWait, 1);
-	if (adapter->Busy == 0 &&
-	    InterlockedExchange(&adapter->PauseWait, 0) == 1)
+	if (InterlockedDecrement(&adapter->Busy) == 0)
 		return NDIS_STATUS_SUCCESS;
 
 	return NDIS_STATUS_PENDING;
@@ -923,6 +934,9 @@ NDIS_STATUS AqRestart(NDIS_HANDLE MiniportAdapterContext,
 
 	UNREFERENCED_PARAMETER(RestartParameters);
 
+	/* The 1 of an adapter that is not paused: see AqBusyRelease. */
+	InterlockedIncrement(&adapter->Busy);
+
 	NdisAcquireSpinLock(&adapter->RxLock);
 	NdisDprAcquireSpinLock(&adapter->TxLock);
 	adapter->Paused = FALSE;
@@ -932,7 +946,11 @@ NDIS_STATUS AqRestart(NDIS_HANDLE MiniportAdapterContext,
 	return NDIS_STATUS_SUCCESS;
 }
 
-/* Only register writes: this function can run at a high IRQL. */
+/*
+ * Stop the interrupts and the two DMA rings, so that the chip does not
+ * write to memory after the shutdown. Only register reads and writes:
+ * this function can run at a high IRQL.
+ */
 VOID AqShutdownEx(NDIS_HANDLE MiniportAdapterContext,
 		  NDIS_SHUTDOWN_ACTION ShutdownAction)
 {
@@ -940,8 +958,13 @@ VOID AqShutdownEx(NDIS_HANDLE MiniportAdapterContext,
 
 	UNREFERENCED_PARAMETER(ShutdownAction);
 
-	if (adapter->HwUp && !AqIsRemoved(adapter))
+	if (adapter->HwUp && !AqIsRemoved(adapter)) {
 		adapter->HwOps->hw_irq_disable(&adapter->Hw, AQ_CFG_IRQ_MASK);
+		(void)adapter->HwOps->hw_ring_rx_stop(&adapter->Hw,
+						      &adapter->RxRing);
+		(void)adapter->HwOps->hw_ring_tx_stop(&adapter->Hw,
+						      &adapter->TxRing);
+	}
 }
 
 VOID AqDevicePnPEventNotify(NDIS_HANDLE MiniportAdapterContext,

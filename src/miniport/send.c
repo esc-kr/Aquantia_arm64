@@ -136,6 +136,7 @@ VOID AqSendNetBufferLists(NDIS_HANDLE MiniportAdapterContext,
 			  NDIS_PORT_NUMBER PortNumber, ULONG SendFlags)
 {
 	PAQ_ADAPTER adapter = MiniportAdapterContext;
+	NDIS_HANDLE handle = adapter->MiniportHandle;
 	BOOLEAN dispatch =
 		(BOOLEAN)(NDIS_TEST_SEND_AT_DISPATCH_LEVEL(SendFlags) != 0);
 	NDIS_STATUS reject = NDIS_STATUS_SUCCESS;
@@ -181,13 +182,17 @@ VOID AqSendNetBufferLists(NDIS_HANDLE MiniportAdapterContext,
 
 	AqUnlock(&adapter->TxLock, dispatch);
 
+	/*
+	 * These lists are not in Busy, so a pause does not wait for them:
+	 * do not touch the adapter after the lock.
+	 */
 	if (reject != NDIS_STATUS_SUCCESS) {
 		for (nbl = NetBufferList; nbl;
 		     nbl = NET_BUFFER_LIST_NEXT_NBL(nbl))
 			NET_BUFFER_LIST_STATUS(nbl) = reject;
 
 		NdisMSendNetBufferListsComplete(
-			adapter->MiniportHandle, NetBufferList,
+			handle, NetBufferList,
 			dispatch ? NDIS_SEND_COMPLETE_FLAGS_DISPATCH_LEVEL : 0);
 		return;
 	}

@@ -293,10 +293,17 @@ BOOLEAN AqReceive(PAQ_ADAPTER Adapter, ULONG Budget)
 		 * the buffers come back when the indication returns.
 		 */
 		low = (BOOLEAN)(Adapter->RxFreeCount < AQ_RX_LOW_BUFFERS);
-		if (!low) {
-			InterlockedExchangeAdd(&Adapter->Busy, (LONG)count);
+
+		/*
+		 * AqRxAccept takes no frame while Paused is set, so Paused
+		 * is not set here. Count 1 for the indication, because a
+		 * pause must wait until it returns, and 1 for each
+		 * NET_BUFFER_LIST that Windows keeps.
+		 */
+		InterlockedExchangeAdd(&Adapter->Busy,
+				       (LONG)(low ? 1U : count + 1U));
+		if (!low)
 			(void)AqRxFill(Adapter);
-		}
 	} else {
 		(void)AqRxFill(Adapter);
 	}
@@ -314,6 +321,12 @@ BOOLEAN AqReceive(PAQ_ADAPTER Adapter, ULONG Budget)
 					   flags);
 
 	if (low) {
+		/*
+		 * With NDIS_RECEIVE_FLAGS_RESOURCES, the drivers above must
+		 * give the list back with its original links (Microsoft,
+		 * FilterReceiveNetBufferLists and
+		 * ProtocolReceiveNetBufferLists).
+		 */
 		NdisDprAcquireSpinLock(&Adapter->RxLock);
 		for (nbl = head; nbl; nbl = next) {
 			next = NET_BUFFER_LIST_NEXT_NBL(nbl);
@@ -323,6 +336,9 @@ BOOLEAN AqReceive(PAQ_ADAPTER Adapter, ULONG Budget)
 			(void)AqRxFill(Adapter);
 		NdisDprReleaseSpinLock(&Adapter->RxLock);
 	}
+
+	/* The indication returned. */
+	AqBusyRelease(Adapter, 1);
 	return more;
 }
 

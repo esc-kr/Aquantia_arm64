@@ -137,8 +137,7 @@ typedef struct _AQ_ADAPTER {
 	BOOLEAN IrqActive;	/* the ISR can touch the chip; interrupt lock */
 	BOOLEAN Paused;		/* NDIS paused the adapter; RxLock + TxLock */
 	BOOLEAN Removed;	/* the adapter was pulled out */
-	LONG Busy;		/* NET_BUFFER_LISTs that the driver must give back */
-	LONG PauseWait;		/* 1: the pause waits for Busy to become 0 */
+	LONG Busy;		/* what a pause waits for: see AqBusyRelease */
 	NDIS_DEVICE_POWER_STATE PowerState;
 	ULONG LinkMbps;		/* 0: no link; written with TxLock */
 	BOOLEAN LinkFullDuplex;
