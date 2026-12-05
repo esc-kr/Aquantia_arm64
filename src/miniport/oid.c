@@ -8,10 +8,9 @@
 #include "miniport.h"
 
 /*
- * The OIDs that this file answers. OID_GEN_LINK_PARAMETERS is not in
- * the list: step 1 of the plan has no forced link speed. NDIS answers
- * the queries for the offloads and for RSS from the attributes of the
- * adapter. OID_GEN_RECEIVE_SCALE_PARAMETERS must be the last entry:
+ * The OIDs that this file answers. NDIS answers the queries for the
+ * offloads and for RSS from the attributes of the adapter.
+ * OID_GEN_RECEIVE_SCALE_PARAMETERS must be the last entry:
  * AqSetGeneralAttributes takes it out when the adapter has no RSS.
  */
 NDIS_OID AqSupportedOids[] = {
@@ -353,12 +352,6 @@ static NDIS_STATUS AqOidQuery(PAQ_ADAPTER Adapter, PNDIS_OID_REQUEST Request)
 	return NDIS_STATUS_SUCCESS;
 }
 
-/*
- * Go to a new power state. To leave D0, the driver stops the chip and
- * tells the firmware to drop the link. To come back, it starts the chip
- * as the first time. Upstream: aq_pci_func.c:379 aq_suspend_common and
- * aq_pci_func.c:400 atl_resume_common.
- */
 static NDIS_STATUS AqOidSet(PAQ_ADAPTER Adapter, PNDIS_OID_REQUEST Request)
 {
 	PVOID buffer = Request->DATA.SET_INFORMATION.InformationBuffer;

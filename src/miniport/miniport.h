@@ -226,6 +226,7 @@ typedef struct _AQ_ADAPTER {
 	BOOLEAN Removed;	/* the adapter was pulled out */
 	LONG Busy;		/* what a pause waits for: see AqBusyRelease */
 	NDIS_DEVICE_POWER_STATE PowerState;
+	BOOLEAN StartFailed;	/* the start at the return to D0 failed */
 	ULONG LinkMbps;		/* 0: no link; written with TxLock */
 	BOOLEAN LinkFullDuplex;
 	ULONG LinkPause;	/* AQ_NIC_FC_*, the result of the link */
@@ -399,6 +400,7 @@ NDIS_STATUS AqSetPower(PAQ_ADAPTER Adapter, NDIS_DEVICE_POWER_STATE State);
 /* link.c */
 NDIS_IO_WORKITEM_FUNCTION AqServiceWork;
 NDIS_TIMER_FUNCTION AqServiceTimer;
+VOID AqServiceTimerStart(PAQ_ADAPTER Adapter);
 VOID AqIndicateLinkState(PAQ_ADAPTER Adapter);
 NDIS_SUPPORTED_PAUSE_FUNCTIONS AqPauseFunctions(ULONG FlowControl);
 NDIS_STATUS AqOidLinkParameters(PAQ_ADAPTER Adapter, PVOID Buffer,

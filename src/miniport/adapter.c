@@ -385,9 +385,9 @@ static ULONG AqQueueCount(PAQ_ADAPTER Adapter, const struct aq_hw_caps_s *Caps)
 }
 
 /*
- * The values of the plan up to step 3: no LRO, PTP, VLAN stripping,
- * flow control or wake-on-LAN. The interrupt is registered: the number
- * of interrupt messages decides the number of receive queues.
+ * The values of the plan up to step 4: no LRO, PTP or VLAN stripping.
+ * The interrupt is registered: the number of interrupt messages decides
+ * the number of receive queues.
  */
 static VOID AqCfgStart(PAQ_ADAPTER Adapter, const struct aq_hw_caps_s *Caps)
 {
@@ -879,7 +879,6 @@ NDIS_STATUS AqInitializeEx(NDIS_HANDLE NdisMiniportHandle,
 {
 	const struct aq_hw_caps_s *caps = NULL;
 	NDIS_TIMER_CHARACTERISTICS timer;
-	LARGE_INTEGER due;
 	PAQ_ADAPTER adapter;
 	NDIS_STATUS status;
 	ULONG i;
@@ -1016,10 +1015,7 @@ NDIS_STATUS AqInitializeEx(NDIS_HANDLE NdisMiniportHandle,
 		goto fail;
 	}
 
-	/* The first link check comes after 100 ms. */
-	due.QuadPart = -1000000LL;
-	NdisSetTimerObject(adapter->ServiceTimer, due, AQ_SERVICE_PERIOD_MS,
-			   adapter);
+	AqServiceTimerStart(adapter);
 
 	return NDIS_STATUS_SUCCESS;
 
@@ -1149,6 +1145,7 @@ static VOID AqResetWork(PVOID WorkItemContext, NDIS_HANDLE NdisIoWorkItemHandle)
 	    adapter->PowerState == NdisDeviceStateD0) {
 		AqNicDown(adapter, NDIS_STATUS_RESET_IN_PROGRESS, FALSE);
 		aq_utils_obj_clear(&adapter->Hw.flags, AQ_HW_FLAG_ERR_HW);
+		adapter->StartFailed = FALSE;
 		status = AqNicUp(adapter);
 		AqIndicateLinkState(adapter);
 	}
