@@ -290,20 +290,13 @@ VOID AqServiceWork(PVOID WorkItemContext, NDIS_HANDLE NdisIoWorkItemHandle)
 {
 	PAQ_ADAPTER adapter = WorkItemContext;
 	BOOLEAN changed = FALSE;
+	BOOLEAN restarted;
 
 	UNREFERENCED_PARAMETER(NdisIoWorkItemHandle);
 
 	KeWaitForSingleObject(&adapter->HwMutex, Executive, KernelMode, FALSE,
 			      NULL);
-	/*
-	 * AqSetPower: the start at the return to D0 failed. Start the chip
-	 * one more time. AqNicUp begins with a reset of the chip.
-	 */
-	if (adapter->StartFailed && adapter->PowerState == NdisDeviceStateD0 &&
-	    !AqIsRemoved(adapter)) {
-		adapter->StartFailed = FALSE;
-		(void)AqNicUp(adapter);
-	}
+	restarted = AqRestartCheck(adapter);
 	if (adapter->HwUp && !AqIsRemoved(adapter)) {
 		changed = AqUpdateLink(adapter);
 		if (adapter->FwOps->update_stats)
@@ -311,7 +304,8 @@ VOID AqServiceWork(PVOID WorkItemContext, NDIS_HANDLE NdisIoWorkItemHandle)
 	}
 	KeReleaseMutex(&adapter->HwMutex, FALSE);
 
-	if (changed)
+	/* After a restart the link is down: tell Windows. */
+	if (changed || restarted)
 		AqIndicateLinkState(adapter);
 
 	AqTxWatch(adapter);

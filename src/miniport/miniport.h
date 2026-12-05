@@ -286,7 +286,6 @@ typedef struct _AQ_ADAPTER {
 	NDIS_HANDLE NblPool;
 	NDIS_HANDLE ServiceTimer;
 	AQ_WORK ServiceWork;
-	AQ_WORK ResetWork;
 
 	/* PCI */
 	USHORT VendorId;
@@ -323,7 +322,7 @@ typedef struct _AQ_ADAPTER {
 	BOOLEAN Removed;	/* the adapter was pulled out */
 	LONG Busy;		/* what a pause waits for: see AqBusyRelease */
 	NDIS_DEVICE_POWER_STATE PowerState;
-	BOOLEAN StartFailed;	/* the start at the return to D0 failed */
+	BOOLEAN StartFailed;	/* the start at the return to D0 failed; HwMutex */
 	ULONG LinkMbps;		/* 0: no link; written with TxLock */
 	BOOLEAN LinkFullDuplex;
 	ULONG LinkPause;	/* AQ_NIC_FC_*, the result of the link */
@@ -451,9 +450,8 @@ MINIPORT_PAUSE AqPause;
 MINIPORT_RESTART AqRestart;
 MINIPORT_SHUTDOWN AqShutdownEx;
 MINIPORT_DEVICE_PNP_EVENT_NOTIFY AqDevicePnPEventNotify;
-MINIPORT_CHECK_FOR_HANG AqCheckForHangEx;
-MINIPORT_RESET AqResetEx;
 NDIS_STATUS AqNicUp(PAQ_ADAPTER Adapter);
+BOOLEAN AqRestartCheck(PAQ_ADAPTER Adapter);
 VOID AqNicDown(PAQ_ADAPTER Adapter, NDIS_STATUS SendStatus, BOOLEAN LinkDown);
 VOID AqApplyFilters(PAQ_ADAPTER Adapter);
 VOID AqBusyRelease(PAQ_ADAPTER Adapter, ULONG Count);

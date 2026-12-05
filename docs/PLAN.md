@@ -40,6 +40,7 @@ The result: the old files were not kept. Step 1 replaced them.
 | Interim finish line | **Build-proven**: ARM64 and x64 builds with zero warnings, and the INF passes InfVerif |
 | Where builds run | GitHub Actions, hosted `windows-2022` runner (it has the WDK and the ARM64 compiler). Nothing is installed on a developer PC |
 | Driver model | NDIS 6.86 miniport ([ADR 0001](adr/0001-ndis-miniport-not-netadaptercx.md)) |
+| Recovery | The service work of the driver starts the chip again (`AqRestartCheck` in `src/miniport/adapter.c`). The driver has no `MiniportCheckForHangEx` and no `MiniportResetEx`: Microsoft tells a new driver for NDIS 6.83 or later not to have them ("Check-for-Hang and Reset operations in NDIS 6.83 and later") |
 | Hardware code | New port from **Upstream** at `13b364c765e6` ([ADR 0002](adr/0002-new-port-from-upstream-at-a-pinned-commit.md)) |
 | Feature scope | **Parity**, in the six steps below, one pull request per step |
 | Device list | **Supported device** only: an ID enters the INF after a test on that real device |
@@ -59,7 +60,7 @@ src/atlantic.inx                install file
 src/miniport/                   Miniport layer (knows Windows), written by hand
     miniport.h                  the adapter structure and the constants
     driver.c                    DriverEntry, unload
-    adapter.c                   initialize, halt, pause, restart, shutdown, PnP event, hang check, reset
+    adapter.c                   initialize, halt, pause, restart, shutdown, PnP event, start the chip again
     oid.c                       OID requests
     send.c                      send path, send cancel, send completion, checksum and large send
     receive.c                   receive queues, receive indication, return of buffers
@@ -101,7 +102,7 @@ Each file of `src/hw` but `aq_compat.h` is made by `tools/port.py`. Do not chang
 | Receive, return | Indicate frames from the driver's own buffers, refill when Windows returns them. A frame in more than one descriptor is dropped |
 | Interrupt | One vector: line, MSI or MSI-X. Deferred work for RX and TX; a timer reads the link one time in each second |
 | PnP event | Surprise removal: mark the adapter as removed (Thunderbolt unplug) |
-| Hang check, reset, shutdown | Report a TX ring that does not move, restart the chip, and switch the interrupts off at shutdown |
+| Send watch, shutdown | The service work starts the chip again when the TX ring does not move for 3 periods of the service timer. **Upstream** has no such step: `aq_ndev_ops` (`aq_main.c:459`) has no `ndo_tx_timeout`. The interrupts go off at shutdown |
 
 **Hardware layer**, each function from **Upstream** at the pinned commit:
 
@@ -247,7 +248,7 @@ The **Hardware layer** gets 10 more functions of **Upstream** by rule (`tools/po
 | `OID_GEN_LINK_PARAMETERS` with the firmware 1.x interface | Speed and pause frames are two requests of Linux, and the pause request is refused (`aq_ethtool.c:798`) | One request has the two parts. A request for no pause frames, or for their auto-negotiation, changes only the speed. A request for pause frames gets `NDIS_STATUS_NOT_SUPPORTED` |
 | The link state after `OID_GEN_LINK_PARAMETERS` | No such step | The driver sends the link state one time when a setting changed (Microsoft's page of the OID asks for it). The speed in it is the old one until the service work reads a new one |
 | The service timer in a low power state | `aq_nic_stop` stops the timer and waits for the service work (`aq_nic.c:1434`) | The driver cancels the timer (Microsoft, `OID_PNP_SET_POWER`: "Cancel all NDIS timers") and starts it again at D0. It does not wait for a service work that is in the queue: that work finds the chip stopped and does not touch it |
-| A failed start at the return to D0 | `atl_resume_common` gives the error to Linux, and it calls `aq_nic_deinit` with `link_down` (`aq_pci_func.c:428`) | Microsoft's page of `OID_PNP_SET_POWER` has no status for a failure. The driver tells the firmware to drop the link in the same way, completes the request with success, and the service work starts the chip one more time (`AqServiceWork` in `link.c`) |
+| A failed start at the return to D0 | `atl_resume_common` gives the error to Linux, and it calls `aq_nic_deinit` with `link_down` (`aq_pci_func.c:428`) | Microsoft's page of `OID_PNP_SET_POWER` has no status for a failure. The driver tells the firmware to drop the link in the same way, completes the request with success, and the service work starts the chip one more time (`AqRestartCheck` in `adapter.c`) |
 | The wake modes after a failed start | `aq_suspend_common` calls `aq_nic_deinit` and `aq_nic_set_power` in each case (`aq_pci_func.c:392`) | Only when the chip was up (`AqSetPower` in `power.c`, `AqNicDown` in `adapter.c`): a chip that did not start gets no wake modes |
 
 ### Not in step 4

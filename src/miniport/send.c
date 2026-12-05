@@ -678,8 +678,9 @@ VOID AqTxService(PAQ_ADAPTER Adapter)
 
 /*
  * The service work calls this function one time in each period. Frames
- * that wait while the chip makes no progress are a hang, which
- * AqCheckForHangEx reports to NDIS.
+ * that wait while the chip makes no progress are a stall. After
+ * AQ_TX_STALL_LIMIT periods, the service work starts the chip again
+ * (AqRestartCheck).
  */
 VOID AqTxWatch(PAQ_ADAPTER Adapter)
 {
