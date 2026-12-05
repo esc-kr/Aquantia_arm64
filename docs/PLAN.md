@@ -16,7 +16,16 @@ Words in bold are defined in [GLOSSARY.md](../GLOSSARY.md). The two large decisi
 | Reset is 1 register write per path (**Upstream**: 12 and 15 writes) | `MiniportInitializeEx.c:413,426`; `hw_atl_utils.c:95-238` |
 | Only the firmware 1.x interface is used; **Upstream** has a second interface for firmware 2.x, 3.x and 4.x | `Aq_utils.h:45`; `hw_atl_utils.c:67-93`, `hw_atl_utils_fw2x.c` |
 
-The result: the old files are not kept. Step 1 replaces them.
+The result: the old files were not kept. Step 1 replaced them.
+
+## Where the repository is now
+
+| Fact | Source |
+|---|---|
+| Step 1 is written: the **Hardware layer** and the **Miniport layer** of the **Minimum data path** on **Atlantic 1** | `src/hw`, `src/miniport` |
+| Step 1 is **Build-proven**: the driver builds for ARM64 and x64 with zero warnings, and the INF passes InfVerif | Workflow `build`, jobs "Driver ARM64" and "Driver x64" |
+| `src/hw` is equal to the text that `tools/port.py` makes from **Upstream** | Workflow `build`, job "Hardware layer equals Upstream" |
+| The driver was never run. No ARM64 code was run | [HARDWARE-TEST.md](HARDWARE-TEST.md) is the next action |
 
 ## Decisions
 
@@ -36,26 +45,34 @@ The result: the old files are not kept. Step 1 replaces them.
 ## Target layout
 
 ```
-.github/workflows/build.yml     builds ARM64 + x64, runs InfVerif
+.github/workflows/build.yml     compares src/hw with Upstream, builds ARM64 + x64, runs InfVerif
+tools/port.py                   makes src/hw from Upstream at the pinned commit
+tools/port_spec.py              the parts of Upstream that the Port takes, and each change with its reason
 src/atlantic.vcxproj            WDK project, NDIS 6.86 miniport
 src/atlantic.inx                install file
-src/miniport/                   Miniport layer (knows Windows)
+src/miniport/                   Miniport layer (knows Windows), written by hand
+    miniport.h                  the adapter structure and the constants
     driver.c                    DriverEntry, unload
     adapter.c                   initialize, halt, pause, restart, shutdown, PnP event, hang check, reset
     oid.c                       OID requests
     send.c                      send path, send cancel, send completion
     receive.c                   receive indication, return of buffers
     interrupt.c                 interrupt and deferred work
-    link.c                      link state to Windows
+    link.c                      link state to Windows, service timer
 src/hw/                         Hardware layer (knows the chip, calls no NDIS function)
+    aq_compat.h                 written by hand: the Linux names that the Upstream text uses
     aq_hw.h                     the one interface between the two layers
-    hw_atl_llh.c/.h             register access
-    hw_atl_utils.c              reset, firmware 1.x, MAC address, statistics
+    aq_hw_utils.c               register read and write
+    aq_pci_func.c               the table of device IDs and their chip operations
+    hw_atl_llh.c/.h             register fields
+    hw_atl_utils.c/.h           reset, firmware 1.x, MAC address, statistics
     hw_atl_utils_fw2x.c         firmware 2.x, 3.x, 4.x
-    hw_atl_b0.c                 Atlantic 1 data path
+    hw_atl_b0.c/.h              Atlantic 1 data path
     hw_atl2*.c                  Atlantic 2 (step 2)
 docs/HARDWARE-TEST.md           the procedure for the first test day
 ```
+
+Each file of `src/hw` but `aq_compat.h` is made by `tools/port.py`. Do not change these files by hand: change `tools/port_spec.py`, then run `python tools/port.py fetch` and `python tools/port.py gen`. `python tools/port.py check` compares the files with the made text, byte for byte.
 
 ## Step 1: Minimum data path on Atlantic 1
 
@@ -64,14 +81,14 @@ docs/HARDWARE-TEST.md           the procedure for the first test day
 | Entry point | Work |
 |---|---|
 | `DriverEntry`, unload | Register as NDIS 6.86 with `Header.Type`, revision 3; no interrupt members |
-| Initialize, halt | Map BAR0, start the **Hardware layer**, allocate rings and receive buffers, register interrupts and attributes; undo all of it in halt |
-| Pause, restart | Stop and start the data path; wait for sends and receives that are in flight |
-| OID request, cancel | The mandatory Ethernet OIDs: packet filter, multicast list, MAC addresses, link state, statistics, interrupt moderation, power |
-| Send, cancel send | Map each frame into TX descriptors, complete on the TX head update |
-| Receive, return | Indicate frames from the RX ring, refill when Windows returns the buffers |
-| Interrupt | MSI-X or line interrupt, deferred work for RX, TX and link |
-| PnP event | Surprise removal: stop all register access at once (Thunderbolt unplug) |
-| Hang check, reset, shutdown | Report a dead chip, reset it, and silence it at shutdown |
+| Initialize, halt | Map the first memory range, start the **Hardware layer**, allocate rings and buffers, register the interrupt and the attributes; undo all of it in halt |
+| Pause, restart | A software gate: the chip continues to run. Pause gives the send queue back, drops received frames, and waits for the frames that Windows holds |
+| OID request, cancel | Packet filter, multicast list, MAC addresses, link state, statistics from the firmware counters, interrupt moderation, power (a full stop of the chip for a low power state, a full start for D0) |
+| Send, cancel send | Copy each frame into a driver buffer, one TX descriptor per frame; complete on the TX head update |
+| Receive, return | Indicate frames from the driver's own buffers, refill when Windows returns them. A frame in more than one descriptor is dropped |
+| Interrupt | One vector: line, MSI or MSI-X. Deferred work for RX and TX; a timer reads the link one time in each second |
+| PnP event | Surprise removal: mark the adapter as removed (Thunderbolt unplug) |
+| Hang check, reset, shutdown | Report a TX ring that does not move, restart the chip, and switch the interrupts off at shutdown |
 
 **Hardware layer**, each function from **Upstream** at the pinned commit:
 
@@ -88,7 +105,22 @@ docs/HARDWARE-TEST.md           the procedure for the first test day
 
 **Build**: `build.yml`, `atlantic.vcxproj`, `atlantic.inx`. The INF has no device ID that is not a **Supported device**; until the first hardware test it carries `DEV_00B1` only, marked as not tested.
 
+Three compiler warnings are off in the **Hardware layer** only, because the **Upstream** text causes them: C4100, C4201, C4214 (`src/hw/aq_compat.h`). The **Miniport layer** builds with all warnings of level 4.
+
+Two tools of the WDK build are off in the workflow, because they fail on the hosted runner (`build.yml` has the error texts): the InfVerif build task (the workflow runs `infverif.exe` itself), and ApiValidator for ARM64 (the x64 job runs it on the same source files).
+
 Exit: **Build-proven**.
+
+### Not in step 1
+
+| Item | State | When |
+|---|---|---|
+| `aq_phy.c` | Not in the **Port**. For a chip with a twisted-pair port, **Upstream** calls `aq_phy_init` (`aq_nic.c:446`) | Before the first test of such a chip. AQC100 has the media type fibre |
+| `hw_atl_a0.c` (revision A0 chips) | Not in the **Port**. `tools/port_spec.py` removes their entries from the device table | No step |
+| `OID_GEN_LINK_PARAMETERS` | Not in the OID list, although Microsoft's list of mandatory OIDs has it. The driver offers all link speeds of the chip | Step 4 |
+| Flow control | Off (`AqCfgStart` in `src/miniport/adapter.c`) | Step 4 |
+| Frames longer than 1518 bytes | Dropped in the send path and in the receive path | Step 3 |
+| Wake | The power management capabilities that the driver reports are all zero | Step 4 |
 
 ## Step 2: Minimum data path on Atlantic 2
 
@@ -125,20 +157,14 @@ Only if Windows has an interface for it. See the missing checks.
 
 ## The first hardware test day
 
-1. On the ARM64 test machine: Secure Boot off, then `bcdedit /set testsigning on`, then restart.
-2. Sign the driver package with a test certificate and install that certificate on the test machine.
-3. Connect the adapter. Read its hardware ID and its firmware version.
-4. Install the driver. Look for a bug check or a yellow mark in Device Manager.
-5. Link up at each speed that the link partner has.
-6. `ping`, then `iperf3` in both directions.
-7. Pause and restart (disable and enable the adapter), then pull the cable out, then pull the adapter out while traffic runs.
-
-Step 1 adds this procedure, with the commands, as `docs/HARDWARE-TEST.md`.
+The procedure, with the commands, is [HARDWARE-TEST.md](HARDWARE-TEST.md): prepare the test machine, sign the package, read the IDs, install, link, traffic, stop and start.
 
 ## Checks that are still missing
 
 | Missing check | Why it matters |
 |---|---|
+| A run of the driver on an adapter | The **Port** is **Build-proven** only. No code of it was run, on ARM64 or on x64 |
+| The interrupt type that Windows gives the adapter | The chip gets a different mode for line, MSI and MSI-X (`hw_atl_b0.c`, `aq_hw_atl_igcr_table_`). The driver reads the type from the PCI capabilities (`AqIrqType` in `src/miniport/adapter.c`); no test proved that function |
 | The firmware version of a real adapter | It selects the firmware 1.x or the 2.x interface; the first test runs only one of them |
 | If the port of the ARM64 test machine carries PCIe | The adapter is a PCIe device behind Thunderbolt or USB4 |
 | A text search of Microsoft's network driver docs for MACsec | Only the page names were searched (0 of 2,469 have "macsec") |
